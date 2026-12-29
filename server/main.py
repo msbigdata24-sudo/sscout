@@ -25,6 +25,7 @@ from server.config import (
     XMLRIVER_USER,
     YANDEX_XML_KEY,
     YANDEX_XML_USER,
+    DADATA_API_KEY,
 )
 from server.admin_auth import admin_configured, admin_token, verify_admin_token
 from server.phones import normalize_digits
@@ -40,6 +41,7 @@ from server.pipeline import (
     start_pipeline_background,
     stop_pipeline,
 )
+from server.enricher.api import router as enrich_router
 
 app = FastAPI(title="Сигнал-Скаут API", version="1.1")
 
@@ -49,6 +51,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(enrich_router)
+
+
+@app.on_event("startup")
+def _enrich_startup() -> None:
+    db.fail_interrupted_enrich_jobs()
 
 
 class AdminLoginModel(BaseModel):
@@ -143,7 +151,8 @@ def health():
         "ok": True,
         "version": BUILD_VERSION,
         "branch": "main",
-        "features": ["quick-crawl", "pilot-queries", "resume", "brief-suggest", "instructions", "history-log", "admin-history", "phones-900", "early-phone-stop"],
+        "features": ["quick-crawl", "pilot-queries", "resume", "brief-suggest", "instructions", "history-log", "admin-history", "phones-900", "early-phone-stop", "enrich-inn"],
+        "dadata_configured": bool(DADATA_API_KEY),
         "search_provider": "xmlriver",
         "xmlriver_configured": bool(user and key),
         "yandex_xml_fallback": bool(YANDEX_XML_USER and YANDEX_XML_KEY),

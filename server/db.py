@@ -102,6 +102,22 @@ class Database:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS enrich_jobs (
+                        id TEXT PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        inns_json TEXT NOT NULL,
+                        warnings_json TEXT,
+                        companies_json TEXT,
+                        people_json TEXT,
+                        logs_json TEXT,
+                        done INTEGER DEFAULT 0,
+                        total INTEGER DEFAULT 0,
+                        error TEXT,
+                        output_path TEXT,
+                        log_path TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -246,6 +262,122 @@ class Database:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def create_enrich_job(self, job_id: str, *, inns: list[str], warnings: list[str] | None = None) -> None:
+        now = _utc_now()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO enrich_jobs (
+                        id, status, inns_json, warnings_json, companies_json, people_json, logs_json,
+                        done, total, error, output_path, log_path, created_at, updated_at
+                    ) VALUES (?, 'pending', ?, ?, '[]', '[]', '[]', 0, ?, NULL, NULL, NULL, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        json.dumps(inns, ensure_ascii=False),
+                        json.dumps(warnings or [], ensure_ascii=False),
+                        len(inns),
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def update_enrich_job(
+        self,
+        job_id: str,
+        *,
+        status: str | None = None,
+        done: int | None = None,
+        companies: list[dict[str, Any]] | None = None,
+        people: list[dict[str, Any]] | None = None,
+        logs: list[str] | None = None,
+        error: str | None = None,
+        output_path: str | None = None,
+        log_path: str | None = None,
+    ) -> None:
+        fields: list[str] = ["updated_at = ?"]
+        values: list[Any] = [_utc_now()]
+        if status is not None:
+            fields.append("status = ?")
+            values.append(status)
+        if done is not None:
+            fields.append("done = ?")
+            values.append(done)
+        if companies is not None:
+            fields.append("companies_json = ?")
+            values.append(json.dumps(companies, ensure_ascii=False))
+        if people is not None:
+            fields.append("people_json = ?")
+            values.append(json.dumps(people, ensure_ascii=False))
+        if logs is not None:
+            fields.append("logs_json = ?")
+            values.append(json.dumps(logs, ensure_ascii=False))
+        if error is not None:
+            fields.append("error = ?")
+            values.append(error)
+        if output_path is not None:
+            fields.append("output_path = ?")
+            values.append(output_path)
+        if log_path is not None:
+            fields.append("log_path = ?")
+            values.append(log_path)
+        values.append(job_id)
+        sql = f"UPDATE enrich_jobs SET {', '.join(fields)} WHERE id = ?"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(sql, values)
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_enrich_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM enrich_jobs WHERE id = ?", (job_id,)).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "status": row["status"],
+            "inns": json.loads(row["inns_json"] or "[]"),
+            "warnings": json.loads(row["warnings_json"] or "[]"),
+            "companies": json.loads(row["companies_json"] or "[]"),
+            "people": json.loads(row["people_json"] or "[]"),
+            "logs": json.loads(row["logs_json"] or "[]"),
+            "done": int(row["done"] or 0),
+            "total": int(row["total"] or 0),
+            "error": row["error"],
+            "output_path": row["output_path"],
+            "log_path": row["log_path"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def fail_interrupted_enrich_jobs(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE enrich_jobs
+                    SET status = 'error', error = 'Сервер перезапустился во время обработки', updated_at = ?
+                    WHERE status IN ('pending', 'running')
+                    """,
+                    (_utc_now(),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
 
 db = Database()

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
 # Меняется при каждом значимом релизе — проверка, что Render подтянул новый код.
-BUILD_VERSION = "2026-08-13-export-run-id"
+BUILD_VERSION = "2026-12-29-enrich-site"
 
 MAX_EXPORT_PHONES = 6
 
@@ -25,7 +25,11 @@ SCRAPINGBEE_API_KEY = os.getenv("SCRAPINGBEE_API_KEY", "").strip()
 SCRAPINGFISH_API_KEY = os.getenv("SCRAPINGFISH_API_KEY", "").strip()
 ZENROWS_API_KEY = os.getenv("ZENROWS_API_KEY", "").strip()
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+DADATA_API_KEY = os.getenv("DADATA_API_KEY", "").strip()
 PORT = int(os.getenv("PORT") or os.getenv("SIGNAL_SCOUT_PORT") or "8765")
+ENRICH_MAX_INNS = max(1, min(100, int(os.getenv("ENRICH_MAX_INNS", "50"))))
+ENRICH_CONCURRENCY = max(1, min(5, int(os.getenv("ENRICH_CONCURRENCY", "3"))))
+ENRICH_DIR = Path(os.getenv("ENRICH_DIR", str(ROOT / "data" / "enrich")))
 CRAWL_CONCURRENCY = max(1, min(15, int(os.getenv("CRAWL_CONCURRENCY", "5"))))
 FILTER_ALIVE_CONCURRENCY = max(4, min(20, int(os.getenv("FILTER_ALIVE_CONCURRENCY", "16"))))
 FILTER_ALIVE_TIMEOUT = max(3, min(15, int(os.getenv("FILTER_ALIVE_TIMEOUT", "6"))))

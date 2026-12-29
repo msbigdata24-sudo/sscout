@@ -33,6 +33,11 @@ def check_js_constants() -> None:
     assert 'id="sources-reviewed"' in index_html
     assert 'id="btn-export-def"' in index_html
     assert 'id="btn-export-xls-def"' in index_html
+    assert 'data-page="enrich"' in index_html
+    assert 'id="page-enrich"' in index_html
+    assert 'id="btn-enrich-start"' in index_html
+    assert "[hidden] { display: none !important; }" in index_html
+    assert "/api/enrich/start" in app_js
     assert "for_definition" in app_js
     assert "/api/results/" in app_js and "annotate" in app_js
     assert "saveLastRunId" in app_js

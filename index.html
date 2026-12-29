@@ -37,6 +37,7 @@
     }
 
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
 
     body {
       font-family: var(--font-body);
@@ -940,6 +941,30 @@
       color: var(--accent-ink);
     }
 
+    .enrich-note {
+      border-left: 3px solid var(--accent);
+      padding: 10px 12px;
+      background: var(--accent-dim);
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+
+    .enrich-file {
+      display: block;
+      width: 100%;
+      padding: 18px 14px;
+      border: 1px dashed var(--border-strong);
+      background: #fff;
+      cursor: pointer;
+    }
+
+    .enrich-tables { display: grid; gap: 18px; }
+    .enrich-tables h3 {
+      font-family: var(--font-display);
+      font-size: 18px;
+      margin: 0 0 8px;
+    }
+
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -1157,6 +1182,7 @@
         <button type="button" data-page="run">Запуск сбора</button>
         <button type="button" data-page="results">Результаты</button>
         <button type="button" data-page="history">История запросов</button>
+        <button type="button" data-page="enrich">Обогащение по ИНН</button>
       </nav>
 
       <div class="nav-help">
@@ -1436,6 +1462,83 @@
         </div>
       </section>
 
+      <section class="page" id="page-enrich">
+        <header class="page-head">
+          <h2>Обогащение по ИНН</h2>
+          <p>Список ИНН → компания, директор, сайт, общие контакты. Сбор конкурентов на других вкладках не затрагивается.</p>
+        </header>
+
+        <div class="enrich-note" id="enrich-key-note">Проверяю ключ DaData на сервере…</div>
+
+        <div class="card">
+          <div class="card-title">Список компаний</div>
+          <div class="field">
+            <label for="enrich-file">Файл CSV</label>
+            <input class="enrich-file" type="file" id="enrich-file" accept=".csv,text/csv,text/plain">
+            <p class="hint">Одна колонка <code>inn</code>. ИНН юрлица — 10 цифр, ИП — 12. За один запуск до 50 штук.</p>
+          </div>
+          <div class="field">
+            <label for="enrich-inns">Или вставьте ИНН — по одному на строку</label>
+            <textarea id="enrich-inns" rows="6" placeholder="7707083893&#10;7731333343"></textarea>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="btn-enrich-start">Запустить обработку</button>
+            <button type="button" class="btn btn-ghost" id="btn-enrich-stop" disabled>Остановить</button>
+            <a class="btn btn-primary" id="btn-enrich-download" href="#" hidden>Скачать Excel</a>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Прогресс</div>
+          <div class="progress-head">
+            <span id="enrich-progress-label">Загрузите список и нажмите «Запустить обработку»</span>
+            <span class="progress-percent" id="enrich-progress-percent">0%</span>
+          </div>
+          <div class="progress-bar" id="enrich-progress-bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-fill" id="enrich-progress-fill"></div>
+          </div>
+          <div class="log-panel" id="enrich-logs"></div>
+        </div>
+
+        <div class="card enrich-tables" id="enrich-preview" hidden>
+          <div>
+            <h3>Компании</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ИНН</th>
+                    <th>Компания</th>
+                    <th>Сайт</th>
+                    <th>Директор</th>
+                    <th>Почта</th>
+                    <th>Телефон</th>
+                  </tr>
+                </thead>
+                <tbody id="enrich-companies-body"></tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <h3>ЛПР</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ИНН</th>
+                    <th>ФИО</th>
+                    <th>Должность</th>
+                    <th>Почта</th>
+                    <th>Источник</th>
+                  </tr>
+                </thead>
+                <tbody id="enrich-people-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="page" id="page-history">
         <header class="page-head">
           <h2>История запросов</h2>
@@ -1487,6 +1590,15 @@
           <li>Экспорт «к определению» — только отмеченные строки (для платных определений номеров).</li>
           <li>Статус «агрегатор» / «исключён» — это не конкурент, а каталог или мусор; такие строки к определению не годятся.</li>
         </ul>
+
+        <h4>Обогащение по ИНН</h4>
+        <ol>
+          <li>Откройте вкладку <strong>«Обогащение по ИНН»</strong>.</li>
+          <li>Загрузите CSV с колонкой <code>inn</code> или вставьте ИНН списком.</li>
+          <li>Нажмите <strong>«Запустить обработку»</strong> и дождитесь окончания.</li>
+          <li>Скачайте Excel: лист «Компании» и лист «ЛПР».</li>
+        </ol>
+        <p>На этом шаге почта директора по шаблону ещё не угадывается и через SMTP не проверяется. В таблице — то, что нашлось в реестре и на сайте компании.</p>
 
         <h4>Куда смотреть при проблемах</h4>
         <ul>

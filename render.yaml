@@ -27,3 +27,5 @@ services:
         sync: false
       - key: ZENROWS_API_KEY
         sync: false
+      - key: DADATA_API_KEY
+        sync: false
