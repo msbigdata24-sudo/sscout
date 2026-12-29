@@ -159,8 +159,16 @@ async def run_job(job_id: str) -> None:
         _running.pop(job_id, None)
 
 
-def start_job(text: str) -> dict[str, Any]:
-    inns, errors = parse_inn_list(text, limit=ENRICH_MAX_INNS)
+def start_job(
+    text: str = "",
+    *,
+    inns: list[str] | None = None,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    errors = list(warnings or [])
+    if inns is None:
+        inns, parsed_errors = parse_inn_list(text, limit=ENRICH_MAX_INNS)
+        errors.extend(parsed_errors)
     if not inns:
         raise ValueError(errors[0] if errors else "Нет корректных ИНН")
     job_id = uuid.uuid4().hex[:12]

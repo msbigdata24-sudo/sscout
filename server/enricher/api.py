@@ -7,6 +7,7 @@ from fastapi.responses import Response
 
 from server.config import DADATA_API_KEY, ENRICH_MAX_INNS
 from server.db import db
+from server.enricher.inn import parse_inn_file, parse_inn_list
 from server.enricher.jobs import start_job, stop_job
 
 router = APIRouter(prefix="/api/enrich", tags=["enrich"])
@@ -17,25 +18,28 @@ async def enrich_start(
     file: UploadFile | None = File(default=None),
     inns: str = Form(default=""),
 ):
+    collected: list[str] = []
+    warnings: list[str] = []
     text = (inns or "").strip()
+    if text:
+        found, errors = parse_inn_list(text, limit=ENRICH_MAX_INNS)
+        collected.extend(found)
+        warnings.extend(errors)
     if file is not None and file.filename:
         raw = await file.read()
-        if len(raw) > 1_000_000:
-            raise HTTPException(400, "Файл больше 1 МБ")
-        decoded = ""
-        for enc in ("utf-8-sig", "utf-8", "cp1251"):
-            try:
-                decoded = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        if not decoded:
-            raise HTTPException(400, "Не удалось прочитать файл. Сохраните CSV в UTF-8.")
-        text = decoded if not text else text + "\n" + decoded
-    if not text:
-        raise HTTPException(400, "Загрузите CSV с колонкой inn или вставьте ИНН списком")
+        if len(raw) > 2_000_000:
+            raise HTTPException(400, "Файл больше 2 МБ")
+        found, errors = parse_inn_file(raw, file.filename, limit=ENRICH_MAX_INNS)
+        for inn in found:
+            if inn not in collected:
+                collected.append(inn)
+        warnings.extend(errors)
+    if not collected:
+        detail = warnings[0] if warnings else "Загрузите Excel или CSV с колонкой inn либо вставьте ИНН списком"
+        raise HTTPException(400, detail)
+    collected = collected[:ENRICH_MAX_INNS]
     try:
-        return start_job(text)
+        return start_job(inns=collected, warnings=warnings)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

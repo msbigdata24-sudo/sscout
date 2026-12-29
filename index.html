@@ -1473,9 +1473,9 @@
         <div class="card">
           <div class="card-title">Список компаний</div>
           <div class="field">
-            <label for="enrich-file">Файл CSV</label>
-            <input class="enrich-file" type="file" id="enrich-file" accept=".csv,text/csv,text/plain">
-            <p class="hint">Одна колонка <code>inn</code>. ИНН юрлица — 10 цифр, ИП — 12. За один запуск до 50 штук.</p>
+            <label for="enrich-file">Файл Excel или CSV</label>
+            <input class="enrich-file" type="file" id="enrich-file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain">
+            <p class="hint">Колонка <code>inn</code> или <code>ИНН</code>. Можно просто первую колонку с номерами. ИНН юрлица — 10 цифр, ИП — 12. За один запуск до 50 штук.</p>
           </div>
           <div class="field">
             <label for="enrich-inns">Или вставьте ИНН — по одному на строку</label>
@@ -1491,7 +1491,7 @@
         <div class="card">
           <div class="card-title">Прогресс</div>
           <div class="progress-head">
-            <span id="enrich-progress-label">Загрузите список и нажмите «Запустить обработку»</span>
+            <span id="enrich-progress-label">Загрузите Excel или CSV и нажмите «Запустить обработку»</span>
             <span class="progress-percent" id="enrich-progress-percent">0%</span>
           </div>
           <div class="progress-bar" id="enrich-progress-bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
@@ -1594,7 +1594,7 @@
         <h4>Обогащение по ИНН</h4>
         <ol>
           <li>Откройте вкладку <strong>«Обогащение по ИНН»</strong>.</li>
-          <li>Загрузите CSV с колонкой <code>inn</code> или вставьте ИНН списком.</li>
+          <li>Загрузите Excel (<code>.xlsx</code> или <code>.xls</code>) либо CSV с колонкой <code>inn</code> — или вставьте ИНН списком.</li>
           <li>Нажмите <strong>«Запустить обработку»</strong> и дождитесь окончания.</li>
           <li>Скачайте Excel: лист «Компании» и лист «ЛПР».</li>
         </ol>

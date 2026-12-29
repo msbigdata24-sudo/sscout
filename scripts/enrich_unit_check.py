@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import sys
+from io import BytesIO
 from pathlib import Path
+
+from openpyxl import Workbook
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from server.enricher.inn import inn_checksum_ok, normalize_inn, parse_inn_list
+
+from server.enricher.inn import inn_checksum_ok, normalize_inn, parse_inn_file, parse_inn_list
 from server.enricher.models import Company, Person
 from server.enricher.output import build_xlsx
 from server.enricher.website import extract_emails, extract_people, is_cookie_wall
@@ -42,6 +46,15 @@ def main() -> None:
     )
     assert is_cookie_wall(wall)
     assert not is_cookie_wall("<html><body>Контакты info@firma.ru</body></html>")
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = "ИНН"
+    ws["A2"] = 7707083893
+    ws["A3"] = "7731333343"
+    buf = BytesIO()
+    wb.save(buf)
+    inns, errors = parse_inn_file(buf.getvalue(), "список.xlsx", limit=50)
+    assert inns == ["7707083893", "7731333343"], inns
     print("OK enrich_unit_check")
 
 

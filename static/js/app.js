@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-site";
+  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-xls";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2557,7 +2557,7 @@
     const text = ($("#enrich-inns")?.value || "").trim();
     const file = fileInput?.files?.[0];
     if (!file && !text) {
-      toast("Загрузите CSV или вставьте ИНН");
+      toast("Загрузите Excel, CSV или вставьте ИНН");
       return;
     }
     const body = new FormData();

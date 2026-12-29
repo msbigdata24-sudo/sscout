@@ -36,6 +36,7 @@ def check_js_constants() -> None:
     assert 'data-page="enrich"' in index_html
     assert 'id="page-enrich"' in index_html
     assert 'id="btn-enrich-start"' in index_html
+    assert ".xlsx,.xls,.csv" in index_html
     assert "[hidden] { display: none !important; }" in index_html
     assert "/api/enrich/start" in app_js
     assert "for_definition" in app_js
