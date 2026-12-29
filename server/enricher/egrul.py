@@ -68,6 +68,9 @@ def _norm_site(raw: str) -> str:
     )
     if any(host == d or host.endswith("." + d) for d in junk):
         return ""
+    parts = host.split(".")
+    if parts and parts[-1].lower() in {"aspx", "php", "html", "htm", "jsp", "dll", "exe"}:
+        return ""
     return host
 
 

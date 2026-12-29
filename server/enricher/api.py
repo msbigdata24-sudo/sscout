@@ -9,6 +9,7 @@ from server.config import DADATA_API_KEY, ENRICH_MAX_INNS
 from server.db import db
 from server.enricher.inn import parse_inn_file, parse_inn_list
 from server.enricher.jobs import start_job, stop_job
+from server.enricher.models import InnHint
 
 router = APIRouter(prefix="/api/enrich", tags=["enrich"])
 
@@ -20,26 +21,28 @@ async def enrich_start(
 ):
     collected: list[str] = []
     warnings: list[str] = []
+    hints: dict[str, InnHint] = {}
     text = (inns or "").strip()
-    if text:
-        found, errors = parse_inn_list(text, limit=ENRICH_MAX_INNS)
-        collected.extend(found)
-        warnings.extend(errors)
     if file is not None and file.filename:
         raw = await file.read()
         if len(raw) > 2_000_000:
             raise HTTPException(400, "Файл больше 2 МБ")
-        found, errors = parse_inn_file(raw, file.filename, limit=ENRICH_MAX_INNS)
+        found, errors, file_hints = parse_inn_file(raw, file.filename, limit=ENRICH_MAX_INNS)
         for inn in found:
             if inn not in collected:
                 collected.append(inn)
+        hints.update(file_hints)
+        warnings.extend(errors)
+    elif text:
+        found, errors = parse_inn_list(text, limit=ENRICH_MAX_INNS)
+        collected.extend(found)
         warnings.extend(errors)
     if not collected:
         detail = warnings[0] if warnings else "Загрузите Excel или CSV с колонкой inn либо вставьте ИНН списком"
         raise HTTPException(400, detail)
     collected = collected[:ENRICH_MAX_INNS]
     try:
-        return start_job(inns=collected, warnings=warnings)
+        return start_job(inns=collected, warnings=warnings, hints=hints)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

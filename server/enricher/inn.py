@@ -5,6 +5,8 @@ import io
 import re
 from typing import Any
 
+from server.enricher.models import InnHint
+
 _INN10 = (2, 4, 10, 3, 5, 9, 4, 6, 8)
 _INN12_1 = (7, 2, 4, 10, 3, 5, 9, 4, 6, 8)
 _INN12_2 = (3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8)
@@ -58,12 +60,89 @@ def normalize_inn(raw: str) -> str:
     return ""
 
 
-def parse_inn_rows(rows: list[list[str]], *, limit: int) -> tuple[list[str], list[str]]:
+def _find_col(header: list[str], *names: str) -> int | None:
+    for i, h in enumerate(header):
+        h = (h or "").strip().lower()
+        if h in names:
+            return i
+    return None
+
+
+def pick_website_from_cell(raw: str) -> str:
+    """Первый нормальный домен из ячейки (через запятую/пробел)."""
+    from server.enricher.egrul import _norm_site
+
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    parts = re.split(r"[,;|\n]+", text)
+    if len(parts) == 1:
+        parts = re.split(r"\s+", text)
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        site = _norm_site(part)
+        if site:
+            return site
+    return _norm_site(text)
+
+
+def _row_hint(header: list[str], row: list[str]) -> InnHint:
+    hint = InnHint()
+    if not header:
+        return hint
+    name_i = _find_col(header, "название", "name", "компания", "организация", "наименование")
+    site_i = _find_col(header, "сайт", "site", "website", "url", "домен", "web")
+    mail_i = _find_col(header, "email", "e-mail", "почта", "e mail", "эл. почта")
+    phone_i = _find_col(header, "телефон", "телефоны", "phone", "тел", "контакт")
+    fam_i = _find_col(header, "фамилия")
+    given_i = _find_col(header, "имя")
+    patr_i = _find_col(header, "отчество")
+    ceo_i = _find_col(
+        header,
+        "директор",
+        "руководитель",
+        "ген. директор",
+        "гендиректор",
+        "фио директора",
+        "рук.",
+    )
+
+    def cell(idx: int | None) -> str:
+        if idx is None or idx >= len(row):
+            return ""
+        return (row[idx] or "").strip()
+
+    if name_i is not None:
+        hint.name = cell(name_i)
+    if site_i is not None:
+        hint.website = pick_website_from_cell(cell(site_i))
+    if mail_i is not None:
+        hint.general_email = cell(mail_i)
+    if phone_i is not None:
+        hint.general_phone = cell(phone_i)
+    ceo = cell(ceo_i) if ceo_i is not None else ""
+    if not ceo and fam_i is not None:
+        chunks = [
+            cell(fam_i),
+            cell(given_i) if given_i is not None else "",
+            cell(patr_i) if patr_i is not None else "",
+        ]
+        ceo = " ".join(c for c in chunks if c)
+    hint.ceo_name = ceo
+    return hint
+
+
+def parse_inn_rows(
+    rows: list[list[str]], *, limit: int
+) -> tuple[list[str], list[str], dict[str, InnHint]]:
     found: list[str] = []
     errors: list[str] = []
+    hints: dict[str, InnHint] = {}
     seen: set[str] = set()
     if not rows:
-        return [], ["Пустой файл или список"]
+        return [], ["Пустой файл или список"], {}
 
     header = [c.strip().lower() for c in rows[0]] if rows else []
     inn_idx = 0
@@ -88,13 +167,17 @@ def parse_inn_rows(rows: list[list[str]], *, limit: int) -> tuple[list[str], lis
             continue
         seen.add(inn)
         found.append(inn)
+        if start == 1 and header:
+            row_hint = _row_hint(header, row)
+            if row_hint.name or row_hint.website or row_hint.general_email or row_hint.general_phone or row_hint.ceo_name:
+                hints[inn] = row_hint
         if len(found) >= limit:
             errors.append(f"Взяты первые {limit} ИНН — больше за один запуск нельзя.")
             break
 
     if not found and not errors:
         errors.append("В файле нет колонки inn и нет ИНН из 10 или 12 цифр")
-    return found, errors
+    return found, errors, hints
 
 
 def parse_inn_list(text: str, *, limit: int) -> tuple[list[str], list[str]]:
@@ -112,7 +195,8 @@ def parse_inn_list(text: str, *, limit: int) -> tuple[list[str], list[str]]:
     rows = list(csv.reader(io.StringIO(raw), dialect))
     if not rows:
         rows = [[line] for line in raw.splitlines()]
-    return parse_inn_rows(rows, limit=limit)
+    found, errors, _hints = parse_inn_rows(rows, limit=limit)
+    return found, errors
 
 
 def _xlsx_rows(raw: bytes) -> list[list[str]]:
@@ -163,11 +247,13 @@ def _xls_rows(raw: bytes) -> list[list[str]]:
     return rows
 
 
-def parse_inn_file(raw: bytes, filename: str = "", *, limit: int) -> tuple[list[str], list[str]]:
-    """CSV, XLSX или старый XLS. Возвращает (валидные ИНН, ошибки)."""
+def parse_inn_file(
+    raw: bytes, filename: str = "", *, limit: int
+) -> tuple[list[str], list[str], dict[str, InnHint]]:
+    """CSV, XLSX или старый XLS. Возвращает (ИНН, ошибки, подсказки из колонок)."""
     name = (filename or "").lower()
     if not raw:
-        return [], ["Пустой файл или список"]
+        return [], ["Пустой файл или список"], {}
 
     is_xlsx = name.endswith((".xlsx", ".xlsm")) or raw[:2] == b"PK"
     is_xls = name.endswith(".xls") or raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -175,12 +261,12 @@ def parse_inn_file(raw: bytes, filename: str = "", *, limit: int) -> tuple[list[
         try:
             return parse_inn_rows(_xlsx_rows(raw), limit=limit)
         except Exception as exc:
-            return [], [f"Не удалось прочитать Excel: {exc}"]
+            return [], [f"Не удалось прочитать Excel: {exc}"], {}
     if is_xls:
         try:
             return parse_inn_rows(_xls_rows(raw), limit=limit)
         except Exception as exc:
-            return [], [f"Не удалось прочитать XLS: {exc}"]
+            return [], [f"Не удалось прочитать XLS: {exc}"], {}
 
     decoded = ""
     for enc in ("utf-8-sig", "utf-8", "cp1251"):
@@ -190,5 +276,6 @@ def parse_inn_file(raw: bytes, filename: str = "", *, limit: int) -> tuple[list[
         except UnicodeDecodeError:
             continue
     if not decoded:
-        return [], ["Не удалось прочитать файл. Сохраните CSV в UTF-8 или загрузите Excel."]
-    return parse_inn_list(decoded, limit=limit)
+        return [], ["Не удалось прочитать файл. Сохраните CSV в UTF-8 или загрузите Excel."], {}
+    inns, errors = parse_inn_list(decoded, limit=limit)
+    return inns, errors, {}

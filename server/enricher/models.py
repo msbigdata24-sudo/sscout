@@ -8,6 +8,16 @@ def _clean_inn(value: str) -> str:
     return digits
 
 
+class InnHint(BaseModel):
+    """Данные из строки Excel — сайт/контакты/ФИО до обхода карточек."""
+
+    name: str = ""
+    website: str = ""
+    general_email: str = ""
+    general_phone: str = ""
+    ceo_name: str = ""
+
+
 class Company(BaseModel):
     inn: str
     name: str = ""

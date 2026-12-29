@@ -2499,7 +2499,12 @@
       if (status === "done") label.textContent = `Готово: ${done} из ${total}`;
       else if (status === "error") label.textContent = "Ошибка обработки";
       else if (status === "stopped") label.textContent = `Остановлено: ${done} из ${total}`;
-      else if (status === "running" || status === "pending") label.textContent = `Обработано ${done} из ${total}`;
+      else if (status === "running" || status === "pending") {
+        label.textContent =
+          done === 0 && total > 1
+            ? `Старт: ждём первые строки (${total} ИНН, до 3–5 мин)`
+            : `Обработано ${done} из ${total}`;
+      }
     }
   }
 
@@ -2581,7 +2586,7 @@
     }
     const body = new FormData();
     if (file) body.append("file", file);
-    if (text) body.append("inns", text);
+    else if (text) body.append("inns", text);
     setEnrichButtons(true, false);
     setEnrichProgress(0, 1, "pending");
     try {

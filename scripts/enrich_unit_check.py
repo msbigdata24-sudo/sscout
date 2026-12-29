@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 
 from server.enricher.egrul import _checko_name, _norm_site, company_from_egrul_row
-from server.enricher.inn import inn_checksum_ok, normalize_inn, parse_inn_file, parse_inn_list
+from server.enricher.inn import inn_checksum_ok, normalize_inn, parse_inn_file, parse_inn_list, pick_website_from_cell
 from server.enricher.models import Company, Person
 from server.enricher.output import build_xlsx
 from server.enricher.website import extract_emails, extract_people, is_cookie_wall
@@ -55,8 +55,11 @@ def main() -> None:
     ws["A3"] = "7731333343"
     buf = BytesIO()
     wb.save(buf)
-    inns, errors = parse_inn_file(buf.getvalue(), "список.xlsx", limit=50)
+    inns, errors, hints = parse_inn_file(buf.getvalue(), "список.xlsx", limit=50)
     assert inns == ["7707083893", "7731333343"], inns
+    assert hints == {} or all(not h.website for h in hints.values())
+    assert pick_website_from_cell("lukoil-zs.ru, carville.ru") == "lukoil-zs.ru"
+    assert pick_website_from_cell("company.aspx") == ""
     assert _norm_site("mailto:dir@firma.ru") == ""
     assert _norm_site("telfera.ru") == "telfera.ru"
     soup = BeautifulSoup("<html><body></body></html>", "html.parser")
