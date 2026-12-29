@@ -959,6 +959,22 @@
     }
 
     .enrich-tables { display: grid; gap: 18px; }
+    .enrich-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px 20px; margin-bottom: 16px; }
+    .enrich-checks label { display: flex; gap: 8px; align-items: flex-start; color: var(--text); font-weight: 400; font-size: 14px; margin: 0; }
+    .enrich-checks input { margin-top: 3px; accent-color: var(--accent); }
+    .enrich-checks .hint { display: block; margin-top: 0; }
+    .enrich-checks label.is-off { color: var(--muted); }
+    .enrich-revenue { max-width: 260px; }
+    .enrich-revenue input { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; padding: 9px 11px; }
+    .enrich-columns, .enrich-manual { margin-bottom: 16px; }
+    .enrich-columns summary, .enrich-manual summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--accent-ink); }
+    .enrich-columns[open] summary, .enrich-manual[open] summary { margin-bottom: 10px; }
+    .enrich-column-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .enrich-stages { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 12px; padding: 0; }
+    .enrich-stages li { font-size: 13px; color: var(--muted); border-top: 6px solid var(--surface-2); padding-top: 6px;
+      background: linear-gradient(var(--accent), var(--accent)) no-repeat left top / var(--fill, 0%) 3px; }
+    .enrich-stages strong { display: block; color: var(--text); font-size: 14px; }
+    @media (max-width: 640px) { .enrich-stages { grid-template-columns: 1fr 1fr; } }
     .enrich-tables h3 {
       font-family: var(--font-display);
       font-size: 18px;
@@ -1465,54 +1481,87 @@
       <section class="page" id="page-enrich">
         <header class="page-head">
           <h2>Обогащение по ИНН</h2>
-          <p>Список ИНН → компания, директор, сайт, общие контакты. Сбор конкурентов на других вкладках не затрагивается.</p>
+          <p>Файл СБИС → ЛПР с читаемыми почтами.</p>
         </header>
 
-        <div class="enrich-note" id="enrich-key-note">Проверяю ключ DaData на сервере…</div>
+        <div class="enrich-note">Данные компании берутся из файла СБИС. Обогащение привязывает личные корпоративные email к ФИО, верифицирует их и добавляет доп. ЛПР с сайта. DaData/ZenRows — опционально, только если в файле нет сайта или директора.</div>
 
         <div class="card">
-          <div class="card-title">Список компаний</div>
+          <div class="card-title">Файл из СБИС</div>
           <div class="field">
-            <label for="enrich-file">Файл Excel или CSV</label>
+            <label for="enrich-file">Excel или CSV</label>
             <input class="enrich-file" type="file" id="enrich-file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain">
-            <p class="hint">Колонка <code>inn</code> или <code>ИНН</code>. Можно просто первую колонку с номерами. ИНН юрлица — 10 цифр, ИП — 12. За один запуск до 50 штук.</p>
+            <p class="hint" id="enrich-file-hint">Выгрузка как есть, чистить не нужно. До 1000 компаний за запуск.</p>
           </div>
-          <div class="field">
-            <label for="enrich-inns">Или вставьте ИНН — по одному на строку</label>
-            <textarea id="enrich-inns" rows="6" placeholder="7707083893&#10;7731333343"></textarea>
+
+          <details class="enrich-columns" id="enrich-columns" hidden>
+            <summary>Какая колонка что значит</summary>
+            <div class="enrich-column-grid" id="enrich-column-grid"></div>
+          </details>
+
+          <div class="enrich-checks">
+            <label><input type="checkbox" id="enrich-use-site" checked><span>Использовать сайт из файла</span></label>
+            <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Подбор адреса директора по шаблону компании.</span></span></label>
+            <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint">На Render порт 25 закрыт: там проверяется только домен.</span></span></label>
+            <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
+            <label class="is-off"><input type="checkbox" disabled><span>HH-фолбэк<span class="hint">Пока не подключён.</span></span></label>
           </div>
+
+          <div class="field enrich-revenue">
+            <label for="enrich-revenue">Выручка от, млн ₽</label>
+            <input type="number" id="enrich-revenue" min="0" step="10" value="50">
+            <p class="hint">0 — брать все компании.</p>
+          </div>
+
+          <details class="enrich-manual">
+            <summary>Нет файла СБИС — вставить ИНН</summary>
+            <div class="field">
+              <label for="enrich-inns">По одному ИНН на строку</label>
+              <textarea id="enrich-inns" rows="5" placeholder="7707083893&#10;7731333343"></textarea>
+              <p class="hint">Без файла сайт и директор ищутся в открытых реестрах, это медленнее. Личных почт в них нет.</p>
+            </div>
+          </details>
+
           <div class="actions">
             <button type="button" class="btn btn-primary" id="btn-enrich-start">Запустить обработку</button>
             <button type="button" class="btn btn-ghost" id="btn-enrich-stop" disabled>Остановить</button>
             <a class="btn btn-primary" id="btn-enrich-download" href="#" hidden>Скачать Excel</a>
+            <a class="btn btn-ghost" id="btn-enrich-csv" href="#" hidden>Скачать CSV</a>
           </div>
         </div>
 
         <div class="card">
           <div class="card-title">Прогресс</div>
           <div class="progress-head">
-            <span id="enrich-progress-label">Загрузите Excel или CSV и нажмите «Запустить обработку»</span>
+            <span id="enrich-progress-label">Загрузите файл и нажмите «Запустить обработку»</span>
             <span class="progress-percent" id="enrich-progress-percent">0%</span>
           </div>
           <div class="progress-bar" id="enrich-progress-bar" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100">
             <div class="progress-fill" id="enrich-progress-fill"></div>
           </div>
+          <ol class="enrich-stages" id="enrich-stages">
+            <li data-stage="file"><strong>Файл</strong><span>0</span></li>
+            <li data-stage="mail"><strong>Почта</strong><span>0</span></li>
+            <li data-stage="site"><strong>Сайт</strong><span>0</span></li>
+            <li data-stage="check"><strong>Валидация</strong><span>0</span></li>
+          </ol>
           <div class="log-panel" id="enrich-logs"></div>
         </div>
 
         <div class="card enrich-tables" id="enrich-preview" hidden>
+          <p id="enrich-counts"></p>
           <div>
             <h3>Компании</h3>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>ИНН</th>
                     <th>Компания</th>
                     <th>Сайт</th>
                     <th>Директор</th>
-                    <th>Почта</th>
+                    <th>Общая почта</th>
                     <th>Телефон</th>
+                    <th>Личных почт</th>
                   </tr>
                 </thead>
                 <tbody id="enrich-companies-body"></tbody>
@@ -1520,16 +1569,17 @@
             </div>
           </div>
           <div>
-            <h3>ЛПР</h3>
+            <h3>Личные адреса</h3>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>ИНН</th>
+                    <th>Компания</th>
                     <th>ФИО</th>
                     <th>Должность</th>
                     <th>Почта</th>
-                    <th>Источник</th>
+                    <th>Класс</th>
+                    <th>Статус</th>
                   </tr>
                 </thead>
                 <tbody id="enrich-people-body"></tbody>
@@ -1594,11 +1644,11 @@
         <h4>Обогащение по ИНН</h4>
         <ol>
           <li>Откройте вкладку <strong>«Обогащение по ИНН»</strong>.</li>
-          <li>Загрузите Excel (<code>.xlsx</code> или <code>.xls</code>) либо CSV с колонкой <code>inn</code> — или вставьте ИНН списком.</li>
+          <li>Загрузите выгрузку из СБИС как есть (<code>.xlsx</code>, <code>.xls</code> или <code>.csv</code>). Чистить её не нужно.</li>
           <li>Нажмите <strong>«Запустить обработку»</strong> и дождитесь окончания.</li>
-          <li>Скачайте Excel: лист «Компании» и лист «ЛПР».</li>
+          <li>Скачайте Excel: листы «Контакты», «Компании», «Отброшенные». Или CSV с контактами.</li>
         </ol>
-        <p>На этом шаге почта директора по шаблону ещё не угадывается и через SMTP не проверяется. В таблице — то, что нашлось в реестре и на сайте компании.</p>
+        <p>Статусы почты: «verified» — сервер подтвердил ящик, «risky» — домен принимает почту, но ящик не подтверждён, «invalid» — адрес не работает. Класс «guessed» — адрес подобран по шаблону, его никто не присылал.</p>
 
         <h4>Куда смотреть при проблемах</h4>
         <ul>

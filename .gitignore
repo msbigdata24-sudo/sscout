@@ -4,3 +4,8 @@ data/enrich/
 logs/
 __pycache__/
 *.pyc
+.pytest_cache/
+# Выгрузки с контактами людей в открытый репозиторий не кладём.
+*.xlsx
+*.xls
+*.csv

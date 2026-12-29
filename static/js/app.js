@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-open";
+  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-sbis";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2216,7 +2216,6 @@
     $$(".nav button").forEach((b) => b.classList.toggle("active", b.dataset.page === id));
     $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${id}`));
     if (id === "history") loadHistory();
-    if (id === "enrich") refreshEnrichKeyNote();
   }
 
   function updateRunUI() {
@@ -2463,6 +2462,20 @@
   let enrichJobId = null;
   let enrichPollTimer = null;
 
+  const ENRICH_COLUMNS = {
+    name: "Название",
+    inn: "ИНН",
+    site: "Сайт",
+    director_last: "Фамилия директора",
+    director_first: "Имя директора",
+    director_patr: "Отчество директора",
+    email: "Email",
+    phones: "Телефоны",
+    revenue: "Выручка",
+  };
+  const ENRICH_STATUS = { verified: "подтверждён", risky: "под вопросом", unknown: "нет ответа", invalid: "не работает" };
+  const ENRICH_CLASS = { A: "личный", guessed: "подобран" };
+
   function enrichEscape(value) {
     return String(value ?? "")
       .replace(/&/g, "&amp;")
@@ -2471,18 +2484,41 @@
       .replace(/"/g, "&quot;");
   }
 
-  async function refreshEnrichKeyNote() {
-    const note = $("#enrich-key-note");
-    if (!note) return;
-    const data = await fetchHealth();
-    if (!data) {
-      note.textContent = "Сервер не отвечает. Обновите страницу.";
-      return;
-    }
-    if (data.dadata_configured) {
-      note.textContent = "Ключ DaData на сервере есть. Сайт и выручка приходят только на тарифе DaData «Максимальный»; иначе сайт ищем на открытых карточках, если он там открыт.";
-    } else {
-      note.textContent = "Ключа DaData нет. Название и руководитель берём из открытого поиска ЕГРЮЛ, сайт — с карточек Checko и Rusprofile. На сервере эти карточки открываются через ZenRows. Ключ DaData по желанию: Render → Environment → DADATA_API_KEY.";
+  async function previewEnrichFile() {
+    const file = $("#enrich-file")?.files?.[0];
+    const box = $("#enrich-columns");
+    const grid = $("#enrich-column-grid");
+    const hint = $("#enrich-file-hint");
+    if (!box || !grid) return;
+    grid.innerHTML = "";
+    box.hidden = true;
+    if (!file) return;
+    const body = new FormData();
+    body.append("file", file);
+    try {
+      const res = await fetch(`${API_BASE}/api/enrich/preview`, { method: "POST", body });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast(typeof data.detail === "string" ? data.detail : "Не удалось прочитать файл");
+        return;
+      }
+      grid.innerHTML = Object.entries(ENRICH_COLUMNS).map(([key, title]) => {
+        const chosen = data.mapping?.[key] || "";
+        const options = ["", ...(data.headers || [])]
+          .map((h) => `<option value="${enrichEscape(h)}"${h === chosen ? " selected" : ""}>${enrichEscape(h || "— нет —")}</option>`)
+          .join("");
+        return `<div><label for="enrich-col-${key}">${title}</label><select id="enrich-col-${key}" data-column="${key}">${options}</select></div>`;
+      }).join("");
+      box.hidden = false;
+      const missing = ["site", "email", "director_last"].filter((key) => !data.mapping?.[key]);
+      box.open = missing.length > 0;
+      if (hint) {
+        hint.textContent = missing.length
+          ? `Строк: ${data.rows}. Не нашёл колонки: ${missing.map((k) => ENRICH_COLUMNS[k]).join(", ")}. Выберите их ниже.`
+          : `Строк: ${data.rows}. Колонки определены.`;
+      }
+    } catch (_) {
+      toast("Сервер не ответил");
     }
   }
 
@@ -2499,60 +2535,64 @@
       if (status === "done") label.textContent = `Готово: ${done} из ${total}`;
       else if (status === "error") label.textContent = "Ошибка обработки";
       else if (status === "stopped") label.textContent = `Остановлено: ${done} из ${total}`;
-      else if (status === "running" || status === "pending") {
-        label.textContent =
-          done === 0 && total > 1
-            ? `Старт: ждём первые строки (${total} ИНН, до 3–5 мин)`
-            : `Обработано ${done} из ${total}`;
-      }
+      else label.textContent = `Готово компаний: ${done} из ${total}`;
     }
+  }
+
+  function setEnrichStages(stages, total) {
+    $$("#enrich-stages li").forEach((item) => {
+      const value = Number(stages?.[item.dataset.stage] || 0);
+      item.style.setProperty("--fill", `${total ? Math.min(100, Math.round(100 * value / total)) : 0}%`);
+      const span = item.querySelector("span");
+      if (span) span.textContent = total ? `${value} из ${total}` : "0";
+    });
   }
 
   function renderEnrichLogs(logs) {
     const box = $("#enrich-logs");
     if (!box) return;
     box.innerHTML = (logs || []).map((line) => `<div>${enrichEscape(line)}</div>`).join("") || "";
+    box.scrollTop = box.scrollHeight;
   }
 
-  function renderEnrichPreview(companies, people) {
+  function renderEnrichPreview(companies, contacts, counts) {
     const wrap = $("#enrich-preview");
     const cBody = $("#enrich-companies-body");
     const pBody = $("#enrich-people-body");
+    const summary = $("#enrich-counts");
     if (!wrap || !cBody || !pBody) return;
     if (!(companies || []).length) {
       wrap.hidden = true;
       return;
     }
     wrap.hidden = false;
-    cBody.innerHTML = companies.map((r) => `
-      <tr>
-        <td>${enrichEscape(r.inn)}</td>
-        <td>${enrichEscape(r.name || r.error || "—")}</td>
-        <td>${enrichEscape(r.website || "—")}</td>
-        <td>${enrichEscape(r.ceo_name || "—")}</td>
-        <td>${enrichEscape(r.general_email || "—")}</td>
-        <td>${enrichEscape(r.general_phone || "—")}</td>
-      </tr>`).join("");
-    pBody.innerHTML = (people || []).map((r) => `
-      <tr>
-        <td>${enrichEscape(r.inn)}</td>
-        <td>${enrichEscape(r.full_name || "—")}</td>
-        <td>${enrichEscape(r.position || "—")}</td>
-        <td>${enrichEscape(r.email || "—")}</td>
-        <td>${enrichEscape(r.source || "—")}</td>
-      </tr>`).join("") || `<tr><td colspan="5">Пока нет строк ЛПР</td></tr>`;
+    if (summary && counts) {
+      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Отброшенных: ${counts.rejected}. На экране начало списка, всё целиком — в файле.`;
+    }
+    const cell = (value) => `<td>${enrichEscape(value || "—")}</td>`;
+    const manager = (note) => String(note || "").split("; ").find((part) => part.startsWith("УК:")) || "";
+    cBody.innerHTML = companies.map((r) => `<tr>${[r.name, r.site, r.director || manager(r.note), r.general_email, r.phone, String(r.personal_count ?? 0)].map(cell).join("")}</tr>`).join("");
+    pBody.innerHTML = (contacts || [])
+      .map((r) => `<tr>${[r.company, r.fio, r.position, r.email, ENRICH_CLASS[r.klass] || r.klass, ENRICH_STATUS[r.status] || r.status].map(cell).join("")}</tr>`)
+      .join("") || `<tr><td colspan="6">Личных адресов пока нет</td></tr>`;
   }
 
-  function setEnrichButtons(running, canDownload) {
+  function setEnrichButtons(running, data) {
     const start = $("#btn-enrich-start");
     const stop = $("#btn-enrich-stop");
-    const down = $("#btn-enrich-download");
     if (start) start.disabled = running;
     if (stop) stop.disabled = !running;
-    if (down) {
-      down.hidden = !canDownload;
-      if (canDownload && enrichJobId) down.href = `${API_BASE}/api/enrich/${enrichJobId}.xlsx`;
-    }
+    [["#btn-enrich-download", data?.download], ["#btn-enrich-csv", data?.download_csv]].forEach(([selector, url]) => {
+      const link = $(selector);
+      if (!link) return;
+      link.hidden = !url;
+      if (url) link.href = `${API_BASE}${url}`;
+    });
+  }
+
+  function finishEnrichPolling() {
+    clearInterval(enrichPollTimer);
+    enrichPollTimer = null;
   }
 
   async function pollEnrichJob() {
@@ -2560,50 +2600,62 @@
     const res = await fetch(`${API_BASE}/api/enrich/status/${enrichJobId}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      finishEnrichPolling();
+      setEnrichButtons(false, null);
       toast(data.detail || "Не удалось получить статус");
       return;
     }
     setEnrichProgress(data.done || 0, data.total || 0, data.status);
+    setEnrichStages(data.stages, data.total || 0);
     renderEnrichLogs(data.logs || []);
-    renderEnrichPreview(data.companies || [], data.people || []);
+    renderEnrichPreview(data.companies, data.contacts, data.counts);
     const running = data.status === "running" || data.status === "pending";
-    setEnrichButtons(running, data.status === "done" && Boolean(data.download));
-    if (!running) {
-      clearInterval(enrichPollTimer);
-      enrichPollTimer = null;
-      if (data.status === "done") toast("Excel готов — можно скачать");
+    setEnrichButtons(running, data);
+    if (!running && enrichPollTimer) {
+      finishEnrichPolling();
+      if (data.status === "done") toast("Файл готов — можно скачать");
       if (data.status === "error") toast(data.error || "Обработка остановилась с ошибкой");
     }
   }
 
   async function startEnrich() {
-    const fileInput = $("#enrich-file");
+    const file = $("#enrich-file")?.files?.[0];
     const text = ($("#enrich-inns")?.value || "").trim();
-    const file = fileInput?.files?.[0];
     if (!file && !text) {
-      toast("Загрузите Excel, CSV или вставьте ИНН");
+      toast("Загрузите файл из СБИС или вставьте ИНН");
       return;
     }
     const body = new FormData();
-    if (file) body.append("file", file);
-    else if (text) body.append("inns", text);
-    setEnrichButtons(true, false);
-    setEnrichProgress(0, 1, "pending");
+    if (file) {
+      body.append("file", file);
+      const mapping = {};
+      $$("#enrich-column-grid select").forEach((select) => { mapping[select.dataset.column] = select.value; });
+      if (Object.keys(mapping).length) body.append("mapping", JSON.stringify(mapping));
+    } else {
+      body.append("inns", text);
+    }
+    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"]]
+      .forEach(([name, selector]) => body.append(name, $(selector)?.checked ? "true" : "false"));
+    body.append("min_revenue", String(Number($("#enrich-revenue")?.value || 0)));
+    setEnrichButtons(true, null);
+    setEnrichProgress(0, 0, "pending");
+    setEnrichStages({}, 0);
+    renderEnrichPreview([], [], null);
     try {
       const res = await fetch(`${API_BASE}/api/enrich/start`, { method: "POST", body });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setEnrichButtons(false, false);
+        setEnrichButtons(false, null);
         toast(typeof data.detail === "string" ? data.detail : "Не удалось запустить обработку");
         return;
       }
       enrichJobId = data.job_id;
-      if ((data.warnings || []).length) toast(data.warnings[0]);
-      clearInterval(enrichPollTimer);
+      if ((data.warnings || []).length) toast(data.warnings[data.warnings.length - 1]);
+      finishEnrichPolling();
       enrichPollTimer = setInterval(() => pollEnrichJob().catch(() => {}), 2500);
       await pollEnrichJob();
     } catch (_) {
-      setEnrichButtons(false, false);
+      setEnrichButtons(false, null);
       toast("Сервер не ответил");
     }
   }
@@ -2611,13 +2663,13 @@
   async function stopEnrich() {
     if (!enrichJobId) return;
     await fetch(`${API_BASE}/api/enrich/stop/${enrichJobId}`, { method: "POST" });
-    toast("Останавливаю после текущей компании");
+    toast("Новые компании не начинаю, начатые доделаю");
   }
 
   function bindEnrichUi() {
     $("#btn-enrich-start")?.addEventListener("click", () => startEnrich());
     $("#btn-enrich-stop")?.addEventListener("click", () => stopEnrich());
-    refreshEnrichKeyNote();
+    $("#enrich-file")?.addEventListener("change", () => previewEnrichFile());
   }
 
   document.addEventListener("DOMContentLoaded", init);

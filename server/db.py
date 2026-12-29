@@ -118,8 +118,19 @@ class Database:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS enrich_cache (
+                        kind TEXT NOT NULL,
+                        key TEXT NOT NULL,
+                        value_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (kind, key)
+                    );
                     """
                 )
+                have = {row["name"] for row in conn.execute("PRAGMA table_info(enrich_jobs)")}
+                for column in ("stages_json", "rejected_json"):
+                    if column not in have:
+                        conn.execute(f"ALTER TABLE enrich_jobs ADD COLUMN {column} TEXT")
                 conn.commit()
             finally:
                 conn.close()
@@ -300,6 +311,8 @@ class Database:
         error: str | None = None,
         output_path: str | None = None,
         log_path: str | None = None,
+        stages: dict[str, int] | None = None,
+        rejected: list[dict[str, Any]] | None = None,
     ) -> None:
         fields: list[str] = ["updated_at = ?"]
         values: list[Any] = [_utc_now()]
@@ -327,6 +340,12 @@ class Database:
         if log_path is not None:
             fields.append("log_path = ?")
             values.append(log_path)
+        if stages is not None:
+            fields.append("stages_json = ?")
+            values.append(json.dumps(stages))
+        if rejected is not None:
+            fields.append("rejected_json = ?")
+            values.append(json.dumps(rejected, ensure_ascii=False))
         values.append(job_id)
         sql = f"UPDATE enrich_jobs SET {', '.join(fields)} WHERE id = ?"
         with self._lock:
@@ -359,9 +378,40 @@ class Database:
             "error": row["error"],
             "output_path": row["output_path"],
             "log_path": row["log_path"],
+            "stages": json.loads(row["stages_json"] or "{}"),
+            "rejected": json.loads(row["rejected_json"] or "[]"),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def cache_get(self, kind: str, key: str, max_age_days: int) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value_json, updated_at FROM enrich_cache WHERE kind = ? AND key = ?",
+                    (kind, key),
+                ).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(row["updated_at"])
+        if age.days >= max_age_days:
+            return None
+        return json.loads(row["value_json"])
+
+    def cache_set(self, kind: str, key: str, value: dict[str, Any]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO enrich_cache (kind, key, value_json, updated_at) VALUES (?, ?, ?, ?)",
+                    (kind, key, json.dumps(value, ensure_ascii=False), _utc_now()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
     def fail_interrupted_enrich_jobs(self) -> None:
         with self._lock:

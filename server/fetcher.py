@@ -91,7 +91,7 @@ def _candidate_urls(url: str) -> list[str]:
     return out
 
 
-async def _via_zenrows(client: httpx.AsyncClient, url: str) -> tuple[str, int]:
+async def _via_zenrows(client: httpx.AsyncClient, url: str, *, js_render: bool = False) -> tuple[str, int]:
     """ZenRows Universal Scraper API — premium_proxy + proxy_country=ru.
     Docs: https://docs.zenrows.com/universal-scraper-api/api-reference
     """
@@ -104,6 +104,8 @@ async def _via_zenrows(client: httpx.AsyncClient, url: str) -> tuple[str, int]:
         "&premium_proxy=true"
         "&proxy_country=ru"
     )
+    if js_render:
+        api += "&js_render=true"
     resp = await client.get(api)
     if resp.status_code >= 400:
         return "", resp.status_code

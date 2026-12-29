@@ -1,325 +1,229 @@
+"""Узкий обход сайта: только ради людей с должностями и их адресов."""
+
 from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import asdict, dataclass, field
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from bs4 import BeautifulSoup
+from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from server.config import SITE_TIMEOUT
-from server.enricher.models import Person, WebsiteParseResult
-from server.fetcher import _candidate_urls, _headers, fetch_page
-from server.phones import extract_phones, normalize_digits
+from server.config import ZENROWS_API_KEY
+from server.db import db
+from server.enricher.emails import clean_email
+from server.fetcher import _headers, _via_zenrows
 
-EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
-FIO_RE = re.compile(
-    r"\b([А-ЯЁ][а-яё]{1,20}(?:\s+[А-ЯЁ][а-яё]{1,20}){1,2})\b"
-)
+PAGE_PATHS = ("/contacts", "/kontakty", "/team", "/rukovodstvo", "/management", "/about", "/o-kompanii")
+_LINK_WORDS = ("контакт", "руководств", "команда", "менеджмент", "о компании", "contact", "management", "team")
+MAX_PAGES = 7
+MAX_PROXY_PAGES = 3
+PAGE_TIMEOUT = 12
+SITE_BUDGET = 60
+CACHE_DAYS = 14
+
 POSITION_RE = re.compile(
-    r"(генеральн\w*\s+директор|коммерческ\w*\s+директор|"
-    r"директор\s+по\s+продажам|руководитель\s+отдела\s+продаж|"
-    r"начальник\s+отдела\s+продаж|\bроп\b|исполнительн\w*\s+директор|"
-    r"управляющ\w*\s+директор|директор)",
+    # Приставка обязательна в захвате: «зам. директора по продажам» — не директор по продажам.
+    r"((?:(?:(?:первый\s+)?заместител\w*|помощник\w*|советник\w*|секретар\w*|исполняющ\w*\s+обязанности|врио|и\.\s?о\.)\s+)?"
+    r"(?:"
+    r"(?:генерального\s+директора(?:\s+по\s+[а-яё ]{3,30})?)"
+    r"|(?:коммерческ\w*\s+директор\w*)"
+    r"|(?:директор\w*\s+по\s+(?:продажам|закупкам|маркетингу|снабжению|развитию))"
+    r"|(?:(?:руководител|начальник)\w*\s+(?:отдела|департамента|управления|службы)\s+"
+    r"(?:продаж|закупок|снабжения|маркетинга|сбыта))"
+    r"|(?:исполнительн\w*\s+директор\w*)"
+    r"|(?:генеральн\w*\s+директор\w*)"
+    r"|(?:\bРОП\b)))",
     re.IGNORECASE,
 )
-
-PAGE_PATHS = (
-    "/",
-    "/contacts",
-    "/contact",
-    "/kontakty",
-    "/kontakt",
-    "/about",
-    "/o-kompanii",
-    "/o-nas",
-    "/team",
-    "/rukovodstvo",
-    "/management",
+# Косвенный падеж в начале — кусок длинной должности; помощник и секретарь — не ЛПР.
+_NOT_A_TITLE_RE = re.compile(r"^(?:\w+ого\s+директора|директора|помощник|советник|секретар)", re.IGNORECASE)
+_WORD = r"[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?"
+FIO_RE = re.compile(
+    rf"({_WORD}\s+{_WORD}\s+[А-ЯЁ][а-яё]+(?:вич|вна|ична|инична)\b"
+    rf"|{_WORD}\s+[А-ЯЁ]\.\s?[А-ЯЁ]\."
+    rf"|[А-ЯЁ]\.\s?[А-ЯЁ]\.\s?{_WORD})"
 )
-
-ROLE_LOCAL = {
-    "info",
-    "sales",
-    "sale",
-    "zakaz",
-    "order",
-    "office",
-    "mail",
-    "hello",
-    "contact",
-    "contacts",
-    "support",
-    "inbox",
-    "welcome",
-    "reception",
-    "admin",
-}
-PERSONAL_DOMAINS = {
-    "gmail.com",
-    "googlemail.com",
-    "yandex.ru",
-    "ya.ru",
-    "mail.ru",
-    "bk.ru",
-    "list.ru",
-    "inbox.ru",
-    "yahoo.com",
-    "outlook.com",
-    "hotmail.com",
-    "icloud.com",
-    "proton.me",
-    "protonmail.com",
-}
-
-_domain_locks: dict[str, asyncio.Lock] = {}
-_domain_last: dict[str, float] = {}
-_beget_hosts: set[str] = set()
+EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 
 
-def _lock_for(host: str) -> asyncio.Lock:
-    if host not in _domain_locks:
-        _domain_locks[host] = asyncio.Lock()
-    return _domain_locks[host]
+@dataclass
+class SitePerson:
+    fio: str
+    position: str
+    email: str = ""
+    phone: str = ""
 
 
-async def _wait_domain(host: str) -> None:
-    lock = _lock_for(host)
-    async with lock:
-        now = asyncio.get_event_loop().time()
-        last = _domain_last.get(host, 0.0)
-        wait = 2.0 - (now - last)
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _domain_last[host] = asyncio.get_event_loop().time()
+@dataclass
+class SiteResult:
+    people: list[SitePerson] = field(default_factory=list)
+    pages_ok: int = 0
+    used_proxy: bool = False
+    note: str = ""
 
 
-def _host_of(url: str) -> str:
-    parsed = urlparse(url if "://" in url else f"https://{url}")
-    host = (parsed.netloc or "").lower()
-    return host[4:] if host.startswith("www.") else host
+def normalize_fio(text: str) -> str:
+    """«И.И. Иванов» → «Иванов И.И.», чтобы фамилия стояла первой."""
+    value = " ".join((text or "").split())
+    swapped = re.fullmatch(rf"([А-ЯЁ])\.\s?([А-ЯЁ])\.\s?({_WORD})", value)
+    if swapped:
+        return f"{swapped.group(3)} {swapped.group(1)}. {swapped.group(2)}."
+    return value
 
 
-def normalize_website(raw: str) -> str:
-    text = (raw or "").strip()
-    if not text:
-        return ""
-    if "://" not in text:
-        text = "https://" + text.lstrip("/")
-    parsed = urlparse(text)
-    if not parsed.netloc:
-        return ""
-    return f"https://{parsed.netloc.lower()}"
-
-
-def is_personal_email(email: str) -> bool:
-    domain = email.split("@")[-1].lower()
-    return domain in PERSONAL_DOMAINS
-
-
-def is_role_email(email: str) -> bool:
-    local = email.split("@")[0].lower()
-    local = local.split("+")[0]
-    return local in ROLE_LOCAL or local.startswith("info") or local.startswith("sale")
-
-
-def is_cookie_wall(html: str) -> bool:
-    """Заглушка хостинга Beget: короткий скрипт ставит cookie и перезагружает страницу."""
-    text = html or ""
-    if not text or len(text) > 2500:
-        return False
-    low = text.lower()
-    return "beget=begetok" in low or (
-        "location.reload" in low and "set_cookie" in low and "document.cookie" in low
-    )
-
-
-async def _fetch_with_beget_cookie(url: str) -> tuple[str, str]:
-    timeout = httpx.Timeout(SITE_TIMEOUT, connect=min(10, SITE_TIMEOUT))
-    host = urlparse(url if "://" in url else f"https://{url}").netloc.lower()
-    cookie_host = host[4:] if host.startswith("www.") else host
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        if cookie_host:
-            client.cookies.set("beget", "begetok", domain=cookie_host)
-        for candidate in _candidate_urls(url):
-            try:
-                resp = await client.get(candidate, headers=_headers(candidate))
-            except Exception:
-                continue
-            html = resp.text or ""
-            if resp.status_code >= 400 or not html or is_cookie_wall(html):
-                continue
-            if "<html" in html.lower() or len(html) > 400:
-                return html, str(resp.url)
-    return "", url
-
-
-async def _fetch_site_html(url: str, *, host: str, use_proxy: bool) -> tuple[str, str, str]:
-    if host in _beget_hosts:
-        html, final = await _fetch_with_beget_cookie(url)
-        if html:
-            return html, final, "beget-cookie"
-
-    html, final, _code, method = await fetch_page(url, use_proxy=use_proxy, delay_ms=0)
-    if html and is_cookie_wall(html):
-        html2, final2 = await _fetch_with_beget_cookie(url)
-        if html2:
-            _beget_hosts.add(host)
-            return html2, final2, "beget-cookie"
-        html = ""
-        method = "cookie-wall"
-
-    if not html and not use_proxy:
-        html, final, _code, method = await fetch_page(url, use_proxy=True, delay_ms=0)
-        if html and is_cookie_wall(html):
-            html2, final2 = await _fetch_with_beget_cookie(url)
-            if html2:
-                _beget_hosts.add(host)
-                return html2, final2, "beget-cookie"
-            html = ""
-            method = "cookie-wall"
-    return html, final, method
-
-
-def extract_emails(html: str) -> list[str]:
+def _block_emails(node) -> list[str]:
     found: list[str] = []
-    seen: set[str] = set()
-    soup = BeautifulSoup(html or "", "html.parser")
-    blobs = [html or "", soup.get_text(" ", strip=True)]
-    for a in soup.find_all("a", href=True):
-        href = a.get("href") or ""
-        if href.lower().startswith("mailto:"):
-            blobs.append(href[7:].split("?")[0])
-    for blob in blobs:
-        for match in EMAIL_RE.findall(blob):
-            email = match.strip(".").lower()
-            if email in seen or is_personal_email(email):
-                continue
-            if email.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")):
-                continue
-            seen.add(email)
-            found.append(email)
-    return found
+    for link in node.css("a[href^='mailto:']"):
+        found.append(clean_email((link.attributes.get("href") or "")[7:].split("?")[0]))
+    found += [clean_email(m) for m in EMAIL_RE.findall(node.text(separator=" "))]
+    return [e for e in dict.fromkeys(found) if "@" in e and not e.endswith((".png", ".jpg", ".webp", ".svg"))]
 
 
-def pick_general_email(emails: list[str]) -> str:
-    for email in emails:
-        if is_role_email(email):
-            return email
-    return emails[0] if emails else ""
-
-
-def _format_phone(digits: str) -> str:
-    d = normalize_digits(digits)
-    if len(d) != 11:
-        return digits
-    return f"+{d[0]} ({d[1:4]}) {d[4:7]}-{d[7:9]}-{d[9:11]}"
-
-
-def pick_sales_phone(html: str, phones: list[str]) -> str:
-    text = BeautifulSoup(html or "", "html.parser").get_text("\n", strip=True)
-    low = text.lower()
-    for marker in ("отдел продаж", "отделa продаж", "менеджер по продажам", "sales"):
-        idx = low.find(marker)
-        if idx < 0:
+def extract_people(html: str) -> list[SitePerson]:
+    tree = HTMLParser(html or "")
+    for node in tree.css("script, style, noscript"):
+        node.decompose()
+    people: dict[str, SitePerson] = {}
+    for node in tree.css("p, li, tr, div, article, section, dd, td"):
+        text = " ".join(node.text(separator=" ").split())
+        if not 10 < len(text) <= 400:
             continue
-        window = text[max(0, idx - 40) : idx + 80]
-        found = extract_phones(f"<div>{window}</div>")
-        if found:
-            return found[0]["phone"]
-    return ""
-
-
-def extract_people(html: str, inn: str) -> list[Person]:
-    soup = BeautifulSoup(html or "", "html.parser")
-    people: list[Person] = []
-    seen: set[str] = set()
-
-    blocks = soup.find_all(["p", "li", "div", "article", "section", "td", "span", "h2", "h3", "h4"])
-    for block in blocks:
-        text = block.get_text(" ", strip=True)
-        if not text or len(text) > 280:
+        positions = list(POSITION_RE.finditer(text))
+        names = list(FIO_RE.finditer(text))
+        # Два человека в одном блоке — не понять, чья должность. Берём блоки поменьше.
+        if len(positions) != 1 or len(names) != 1:
             continue
-        pos_m = POSITION_RE.search(text)
-        fio_m = FIO_RE.search(text)
-        if not pos_m or not fio_m:
+        title = " ".join(positions[0].group(1).split())
+        if _NOT_A_TITLE_RE.match(title):
             continue
-        name = fio_m.group(1).strip()
-        if name.lower() in seen:
-            continue
-        # Отсекаем куски вроде «Отдел Продаж»
-        if POSITION_RE.search(name):
-            continue
-        seen.add(name.lower())
-        emails = extract_emails(str(block))
-        personal = next((e for e in emails if not is_role_email(e)), "")
-        phones = extract_phones(str(block))
-        people.append(
-            Person(
-                inn=inn,
-                full_name=name,
-                position=pos_m.group(0).strip(),
-                email=personal,
-                email_status="unknown",
-                phone=phones[0]["phone"] if phones else "",
-                source="website",
-            )
+        fio = normalize_fio(names[0].group(1))
+        emails = _block_emails(node)
+        parent = node.parent
+        if not emails and parent is not None:
+            around = " ".join(parent.text(separator=" ").split())
+            if len(around) <= 500 and len(FIO_RE.findall(around)) == 1:
+                emails = _block_emails(parent)
+        phone = re.search(r"(?:\+7|8)[\s(\-]*\d{3,5}[\s)\-]*[\d\s\-]{5,10}\d", text)
+        person = SitePerson(
+            fio=fio,
+            position=title[0].upper() + title[1:],
+            email=emails[0] if len(emails) == 1 else "",
+            phone=phone.group(0).strip() if phone else "",
         )
+        known = people.get(fio.lower())
+        if known is None:
+            people[fio.lower()] = person
+        elif not known.email:
+            known.email = person.email
         if len(people) >= 12:
             break
-    return people
+    return list(people.values())
 
 
-async def parse_website(url: str, *, inn: str = "", use_proxy: bool = False) -> WebsiteParseResult:
-    root = normalize_website(url)
-    if not root:
-        return WebsiteParseResult(error="Нет адреса сайта")
-    host = _host_of(root)
-    emails: list[str] = []
-    phones: list[str] = []
-    people: list[Person] = []
-    pages_ok = 0
-    last_error = ""
-    sales_phone = ""
-    seen_email: set[str] = set()
-    seen_phone: set[str] = set()
-    seen_people: set[str] = set()
+def _looks_blocked(status: int, html: str) -> bool:
+    """403, заглушка с cookie или пустая оболочка, которую рисует JavaScript."""
+    if status in (401, 403, 429, 503):
+        return True
+    low = (html or "").lower()
+    if len(low) < 2500 and ("location.reload" in low or "beget=begetok" in low):
+        return True
+    if status < 400 and "<script" in low:
+        body = HTMLParser(html)
+        for node in body.css("script, style, noscript"):
+            node.decompose()
+        return len(body.text(separator=" ").strip()) < 200
+    return False
 
-    for path in PAGE_PATHS:
-        page_url = urljoin(root + "/", path.lstrip("/")) if path != "/" else root + "/"
-        await _wait_domain(host)
-        html, _final, method = await _fetch_site_html(page_url, host=host, use_proxy=use_proxy)
-        if not html:
-            last_error = method
+
+async def _direct(client: httpx.AsyncClient, url: str) -> tuple[int, str, str]:
+    try:
+        resp = await client.get(url, headers=_headers(url))
+        return resp.status_code, resp.text or "", str(resp.url)
+    except Exception:
+        return 0, "", url
+
+
+def _extra_links(html: str, base: str) -> list[str]:
+    host = urlparse(base).netloc
+    out: list[str] = []
+    for link in HTMLParser(html).css("a[href]"):
+        href = link.attributes.get("href") or ""
+        label = (link.text() or "").lower()
+        if not any(w in label for w in _LINK_WORDS):
             continue
-        pages_ok += 1
-        for email in extract_emails(html):
-            if email not in seen_email:
-                seen_email.add(email)
-                emails.append(email)
-        for item in extract_phones(html, page_url):
-            phone = item.get("phone") or ""
-            if phone and phone not in seen_phone:
-                seen_phone.add(phone)
-                phones.append(phone)
-        if not sales_phone:
-            sales_phone = pick_sales_phone(html, phones)
-        for person in extract_people(html, inn):
-            key = person.full_name.lower()
-            if key not in seen_people:
-                seen_people.add(key)
-                people.append(person)
+        full = urljoin(base, href).split("#")[0]
+        if urlparse(full).netloc == host and full not in out:
+            out.append(full)
+    return out[:4]
 
-    general_email = pick_general_email(emails)
-    general_phone = phones[0] if phones else ""
-    error = "" if pages_ok else (last_error or "Сайт не открылся")
-    return WebsiteParseResult(
-        emails=emails,
-        phones=phones,
-        general_email=general_email,
-        general_phone=_format_phone(general_phone) if general_phone else "",
-        sales_phone=_format_phone(sales_phone) if sales_phone else "",
-        people=people,
-        pages_ok=pages_ok,
-        error=error,
-    )
+
+async def _crawl(domain: str, result: SiteResult) -> None:
+    timeout = httpx.Timeout(PAGE_TIMEOUT, connect=8)
+    people: dict[str, SitePerson] = {}
+
+    def take(html: str) -> None:
+        result.pages_ok += 1
+        for person in extract_people(html):
+            known = people.get(person.fio.lower())
+            if known is None:
+                people[person.fio.lower()] = person
+            elif not known.email:
+                known.email = person.email
+        result.people = list(people.values())
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=False) as client:
+        root = f"https://{domain}/"
+        status, html, final = await _direct(client, root)
+        if not status:
+            root = f"http://{domain}/"
+            status, html, final = await _direct(client, root)
+        blocked = _looks_blocked(status, html)
+        if blocked and ZENROWS_API_KEY:
+            result.used_proxy = True
+        elif not status:
+            result.note = "сайт не открылся"
+            return
+        elif blocked:
+            result.note = "сайт закрыт для робота, ключа ZenRows нет"
+            return
+
+        base = final if status and status < 400 else root
+        links = [] if blocked else _extra_links(html, base)
+        urls = list(dict.fromkeys(links + [urljoin(base, p) for p in PAGE_PATHS]))
+
+        if result.used_proxy:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(40)) as proxy:
+                for url in [root, urljoin(root, "/contacts"), urljoin(root, "/kontakty")][:MAX_PROXY_PAGES]:
+                    page, _code = await _via_zenrows(proxy, url, js_render=True)
+                    if page:
+                        take(page)
+            return
+
+        if status < 400:
+            take(html)
+        for url in urls:
+            if result.pages_ok >= MAX_PAGES:
+                break
+            await asyncio.sleep(0.5)
+            code, page, _final = await _direct(client, url)
+            if page and code < 400:
+                take(page)
+
+
+async def find_people(domain: str) -> SiteResult:
+    cached = db.cache_get("site", domain, CACHE_DAYS)
+    if cached:
+        cached["people"] = [SitePerson(**p) for p in cached["people"]]
+        return SiteResult(**cached)
+    result = SiteResult()
+    try:
+        await asyncio.wait_for(_crawl(domain, result), SITE_BUDGET)
+    except (asyncio.TimeoutError, TimeoutError):
+        result.note = "сайт отвечает слишком долго"
+    except Exception as exc:
+        result.note = f"сайт: {type(exc).__name__}"
+    if result.pages_ok:
+        db.cache_set("site", domain, asdict(result))
+    return result
