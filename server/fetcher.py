@@ -246,3 +246,49 @@ async def fetch_page(
                 continue
 
     return "", url, 0, f"error:{last_error}"
+
+
+async def fetch_open_body(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[str, str, int, str]:
+    """HTML или JSON открытой карточки. Сначала прямой запрос, при отказе — ZenRows.
+
+    Нужен для Rusprofile/Checko: обычный fetch_page ждёт HTML и отбрасывает JSON.
+    """
+    timeout = httpx.Timeout(SITE_TIMEOUT, connect=min(10, SITE_TIMEOUT))
+    last_code = 0
+    last_error = ""
+    proxy_ready = bool(ZENROWS_API_KEY or SCRAPINGBEE_API_KEY or SCRAPINGFISH_API_KEY)
+    req_headers = dict(headers) if headers else _headers(url)
+
+    for attempt in range(1, 3):
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                resp = await client.get(url, headers=req_headers)
+            last_code = resp.status_code
+            body = resp.text or ""
+            if resp.status_code == 429:
+                last_error = "HTTP 429"
+                await asyncio.sleep(2.0 * attempt)
+                continue
+            if resp.status_code < 400 and body.strip():
+                return body, str(resp.url), resp.status_code, "direct"
+            last_error = f"HTTP {resp.status_code}"
+            break
+        except Exception as exc:
+            last_error = str(exc)
+            break
+
+    if proxy_ready:
+        try:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                got = await _via_proxy_apis(client, [url])
+                if got:
+                    return got
+                last_error = last_error or "empty"
+        except Exception as exc:
+            last_error = str(exc)
+
+    return "", url, last_code, f"error:{last_error}"

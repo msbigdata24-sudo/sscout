@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-xls";
+  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-open";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2461,9 +2461,9 @@
       return;
     }
     if (data.dadata_configured) {
-      note.textContent = "Ключ DaData на сервере есть. Сайт и выручка приходят только на тарифе DaData «Максимальный»; иначе сайт ищем на карточке Rusprofile, если он там открыт.";
+      note.textContent = "Ключ DaData на сервере есть. Сайт и выручка приходят только на тарифе DaData «Максимальный»; иначе сайт ищем на открытых карточках, если он там открыт.";
     } else {
-      note.textContent = "Ключа DaData на сервере нет. Берём открытые карточки Rusprofile и Checko: название, директор, ОКВЭД, сайт если он открыт. Ключ DaData добавляется в Render → Environment → DADATA_API_KEY.";
+      note.textContent = "Ключа DaData нет. Название и руководитель берём из открытого поиска ЕГРЮЛ, сайт — с карточек Checko и Rusprofile. На сервере эти карточки открываются через ZenRows. Ключ DaData по желанию: Render → Environment → DADATA_API_KEY.";
     }
   }
 

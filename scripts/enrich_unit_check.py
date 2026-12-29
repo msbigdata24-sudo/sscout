@@ -11,10 +11,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 
+from server.enricher.egrul import _checko_name, _norm_site, company_from_egrul_row
 from server.enricher.inn import inn_checksum_ok, normalize_inn, parse_inn_file, parse_inn_list
 from server.enricher.models import Company, Person
 from server.enricher.output import build_xlsx
 from server.enricher.website import extract_emails, extract_people, is_cookie_wall
+from bs4 import BeautifulSoup
 
 
 def main() -> None:
@@ -55,6 +57,17 @@ def main() -> None:
     wb.save(buf)
     inns, errors = parse_inn_file(buf.getvalue(), "список.xlsx", limit=50)
     assert inns == ["7707083893", "7731333343"], inns
+    assert _norm_site("mailto:dir@firma.ru") == ""
+    assert _norm_site("telfera.ru") == "telfera.ru"
+    soup = BeautifulSoup("<html><body></body></html>", "html.parser")
+    title = 'АО "СТРОИТЕЛЬНЫЕ ТЕХНОЛОГИИ - 21 ВЕК" - Ярославль - ИНН 7704173080 - Гендиректор Мойсак К. М.'
+    assert _checko_name(title, "7704173080", soup) == 'АО "СТРОИТЕЛЬНЫЕ ТЕХНОЛОГИИ - 21 ВЕК"'
+    card = company_from_egrul_row(
+        "7731333343",
+        {"c": 'ООО ТД "КРАН КОМПЛЕКТ"', "g": "ГЕНЕРАЛЬНЫЙ ДИРЕКТОР: Читалкина Яна Сергеевна"},
+    )
+    assert card.ceo_name == "Читалкина Яна Сергеевна"
+    assert "ДИРЕКТОР" in card.ceo_position.upper()
     print("OK enrich_unit_check")
 
 

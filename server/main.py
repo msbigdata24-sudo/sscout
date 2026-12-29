@@ -151,7 +151,7 @@ def health():
         "ok": True,
         "version": BUILD_VERSION,
         "branch": "main",
-        "features": ["quick-crawl", "pilot-queries", "resume", "brief-suggest", "instructions", "history-log", "admin-history", "phones-900", "early-phone-stop", "enrich-inn"],
+        "features": ["quick-crawl", "pilot-queries", "resume", "brief-suggest", "instructions", "history-log", "admin-history", "phones-900", "early-phone-stop", "enrich-inn", "enrich-open"],
         "dadata_configured": bool(DADATA_API_KEY),
         "search_provider": "xmlriver",
         "xmlriver_configured": bool(user and key),

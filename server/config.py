@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
 # Меняется при каждом значимом релизе — проверка, что Render подтянул новый код.
-BUILD_VERSION = "2026-12-29-enrich-xls"
+BUILD_VERSION = "2026-12-29-enrich-open"
 
 MAX_EXPORT_PHONES = 6
 
