@@ -115,7 +115,19 @@
     return params.toString();
   }
 
+  function historyAccessReady() {
+    return Boolean(getAdminToken() || currentOperatorName());
+  }
+
+  function emptyHistoryResponse() {
+    return new Response(JSON.stringify({ items: [], total: 0, scope: "mine" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   async function fetchHistory(limit = 200) {
+    if (!historyAccessReady()) return emptyHistoryResponse();
     return fetch(`${API_BASE}/api/history?${historyQueryParams(limit)}`, {
       headers: apiHeaders(),
     });
@@ -1837,6 +1849,13 @@
     if (!apiOnline) {
       box.innerHTML = "<p class='hint'>Сервер офлайн</p>";
       if (meta) meta.textContent = "";
+      return;
+    }
+    if (!historyAccessReady()) {
+      box.innerHTML =
+        "<p class='hint'>Укажите ваше имя в брифе — тогда здесь будут ваши прогоны. Или войдите как админ.</p>";
+      if (meta) meta.textContent = "";
+      updateHistoryAdminUi();
       return;
     }
     const res = await fetchHistory(200);
