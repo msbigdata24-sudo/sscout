@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-sbis";
+  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-sound";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2595,6 +2595,26 @@
     enrichPollTimer = null;
   }
 
+  const enrichSound = new Audio("/static/sounds/enrich-done.wav");
+  enrichSound.preload = "auto";
+
+  function playEnrichSound() {
+    enrichSound.muted = false;
+    enrichSound.currentTime = 0;
+    enrichSound.play().catch(() => {});
+  }
+
+  // Браузер разрешает звук только после клика, поэтому «прогреваем» его на кнопке запуска.
+  function unlockEnrichSound() {
+    enrichSound.muted = true;
+    enrichSound.play()
+      .then(() => {
+        enrichSound.pause();
+        enrichSound.currentTime = 0;
+      })
+      .catch(() => {});
+  }
+
   async function pollEnrichJob() {
     if (!enrichJobId) return;
     const res = await fetch(`${API_BASE}/api/enrich/status/${enrichJobId}`);
@@ -2613,7 +2633,10 @@
     setEnrichButtons(running, data);
     if (!running && enrichPollTimer) {
       finishEnrichPolling();
-      if (data.status === "done") toast("Файл готов — можно скачать");
+      if (data.status === "done") {
+        playEnrichSound();
+        toast("Файл готов — можно скачать");
+      }
       if (data.status === "error") toast(data.error || "Обработка остановилась с ошибкой");
     }
   }
@@ -2637,6 +2660,7 @@
     [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"]]
       .forEach(([name, selector]) => body.append(name, $(selector)?.checked ? "true" : "false"));
     body.append("min_revenue", String(Number($("#enrich-revenue")?.value || 0)));
+    unlockEnrichSound();
     setEnrichButtons(true, null);
     setEnrichProgress(0, 0, "pending");
     setEnrichStages({}, 0);
