@@ -26,7 +26,7 @@ COMPANY_COLUMNS = (
     ("staff", "Сотрудники", 12), ("director", "Директор", 34), ("general_email", "Общий email", 32),
     ("phone", "Основной телефон", 20), ("personal_count", "Личных корп. почт", 18),
     ("guessed_count", "Подобранных почт", 17), ("verified_count", "Верифицированных", 18),
-    ("revenue_text", "Выручка", 16), ("note", "Примечание", 52),
+    ("revenue_text", "Выручка", 16), ("note", "Примечание", 78),
 )
 TOP_COLUMNS = (("score", "Балл", 8),) + CONTACT_COLUMNS
 REJECTED_COLUMNS = (
@@ -73,49 +73,71 @@ def _write_sheet(wb: Workbook, title: str, columns, rows: Rows) -> None:
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{count}"
 
 
-_LPR_RE = re.compile(r"директор|коммерч|продаж|роп|закуп|финанс|собств", re.IGNORECASE)
-_STATUS_RANK = {"verified": 0, "risky": 1, "mx_ok": 2, "unknown": 3, "invalid": 4}
+_SALES_RE = re.compile(r"продаж|коммерч|роп|закуп|сбыт", re.IGNORECASE)
+_BOSS_RE = re.compile(r"директор|руководитель", re.IGNORECASE)
+# Надёжность ящика. mx_ok у догадки не равен mx_ok из выгрузки: ящик ещё не смотрели.
+_MAIL_SCORE = {"verified": 40, "mx_ok": 25, "unknown": 10, "risky": 5, "invalid": 0}
+CATCH_ALL_COMPANY = "домен catch-all: личные адреса не проверяются, писать по выгрузке СБИС"
 
 
 def lpr_score(row: dict[str, Any]) -> int:
-    score = 0
-    if _LPR_RE.search(row.get("position") or ""):
-        score += 40
-    if row.get("status") == "verified":
-        score += 30
-    if row.get("source") == "guessed":
-        score += 20
-    if row.get("source") in {"site", "hh"}:
-        score += 10
-    return score
+    """Две части, сумма не выше 100: ящик и ценность человека."""
+    source = row.get("source") or ""
+    status = row.get("status") or ""
+    mail = 0 if status == "mx_ok" and source == "guessed" else _MAIL_SCORE.get(status, 0)
+    who = {"site": 25, "hh": 25, "sbis": 20, "guessed": 5}.get(source, 0)
+    position = row.get("position") or ""
+    if _SALES_RE.search(position):
+        job = 15
+    elif _BOSS_RE.search(position):
+        job = 10
+    else:
+        job = 0
+    return min(100, mail + who + job)
 
 
 def is_lpr_row(row: dict[str, Any]) -> bool:
-    """Общий ящик без должности продавцу не нужен. Нужен человек или подобранный адрес."""
+    """Общий ящик без человека на лист не попадает. Личный адрес из выгрузки — попадает."""
     if row.get("klass") == "B":
         return False
-    return bool(row.get("position")) or row.get("source") in {"guessed", "site", "hh"}
+    return row.get("source") in {"sbis", "guessed", "site", "hh"} or bool(row.get("position"))
 
 
-def top_lpr(contacts: list[dict[str, Any]], per_company: int = 5) -> list[dict[str, Any]]:
-    """До пяти адресов на компанию: сначала подтверждённые, потом с должностью."""
-    grouped: dict[str, list[dict[str, Any]]] = {}
+def top_lpr(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Полный список по баллу вниз. Обрезка — только на экране."""
+    ranked = []
     for row in contacts:
         if is_lpr_row(row):
-            grouped.setdefault(str(row.get("inn") or ""), []).append(row)
+            ranked.append({**row, "score": lpr_score(row)})
+    ranked.sort(key=lambda row: (-int(row["score"]), str(row.get("company") or ""), row.get("email") or ""))
+    return ranked
+
+
+def screen_top(contacts: list[dict[str, Any]], per_company: int = 3) -> list[dict[str, Any]]:
+    """На экране три лучших адреса каждой компании."""
+    seen: dict[str, int] = {}
     out: list[dict[str, Any]] = []
-    for rows in grouped.values():
-        ranked = sorted(
-            rows,
-            key=lambda row: (
-                _STATUS_RANK.get(row.get("status") or "", 5),
-                -lpr_score(row),
-                row.get("email") or "",
-            ),
-        )
-        for row in ranked[:per_company]:
-            out.append({**row, "score": lpr_score(row)})
+    for row in top_lpr(contacts):
+        key = str(row.get("inn") or row.get("company") or "")
+        if seen.get(key, 0) >= per_company:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        out.append(row)
     return out
+
+
+def catch_all_company_note(rows: list[dict[str, Any]]) -> str:
+    """Пометка компании, если догадка директора упёрлась в домен, который принимает всё."""
+    for row in rows:
+        note = str(row.get("note") or "")
+        if (
+            row.get("source") == "guessed"
+            and row.get("status") == "risky"
+            and "домен принимает любые адреса" in note
+            and "директор" in note.lower()
+        ):
+            return CATCH_ALL_COMPANY
+    return ""
 
 
 def write_xlsx(

@@ -1511,7 +1511,7 @@
             <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint" id="enrich-smtp-hint">На Render порт 25 закрыт: без своего сервера проверки статус mx_ok (домен принимает почту).</span></span></label>
             <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
             <label><input type="checkbox" id="enrich-zenrows"><span>Не открылся сайт — пробовать через ZenRows<span class="hint" id="enrich-zenrows-hint">Платно: до 30 кредитов ZenRows на такую компанию.</span></span></label>
-            <label><input type="checkbox" id="enrich-top-only"><span>Только ЛПР (топ)<span class="hint">В Excel будет один лист, до 5 адресов на компанию.</span></span></label>
+            <label><input type="checkbox" id="enrich-top-only"><span>Только ЛПР (топ)<span class="hint">В Excel будет один лист, все адреса по баллу. На экране — три лучших на компанию.</span></span></label>
           </div>
 
           <div class="field enrich-revenue">
@@ -1588,7 +1588,7 @@
             </div>
           </div>
           <div>
-            <h3>Личные адреса</h3>
+            <h3>ЛПР (топ)</h3>
             <div class="field enrich-only">
               <label for="enrich-only">Показывать</label>
               <select id="enrich-only">
@@ -1604,6 +1604,7 @@
               <table>
                 <thead>
                   <tr>
+                    <th>Балл</th>
                     <th>Компания</th>
                     <th>ФИО</th>
                     <th>Должность</th>

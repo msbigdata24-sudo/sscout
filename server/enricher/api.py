@@ -21,7 +21,7 @@ from server.config import (
 from server.db import db
 from server.enricher.inn import parse_inn_list
 from server.enricher.jobs import Options, resume_job, start_job, stop_job
-from server.enricher.output import write_xlsx
+from server.enricher.output import screen_top, write_xlsx
 from server.enricher.sbis import UI_FIELDS, Record, parse_file, preview_file
 
 router = APIRouter(prefix="/api/enrich", tags=["enrich"])
@@ -130,14 +130,12 @@ def enrich_status(job_id: str, only: str = Query(default="")):
     ready = status in {"done", "stopped"} and bool(job.get("output_path"))
     # На экран — только начало таблиц, полные данные в файле.
     companies = list(islice(db.iter_enrich_rows(job_id, "company"), 100))
-    # Отбор по статусу делаем здесь: на экран уходят только первые 200 строк из всех.
-    contacts = list(islice(
-        (
-            c for c in db.iter_enrich_rows(job_id, "contacts")
-            if c.get("klass") != "B" and (not only or c.get("status") == only)
-        ),
-        200,
-    ))
+    # Без фильтра — три лучших на компанию. С фильтром — начало полного списка.
+    people = [
+        c for c in db.iter_enrich_rows(job_id, "contacts")
+        if c.get("klass") != "B" and (not only or c.get("status") == only)
+    ]
+    contacts = people[:200] if only else screen_top(people, 3)
     return {
         "id": job_id,
         "status": status,

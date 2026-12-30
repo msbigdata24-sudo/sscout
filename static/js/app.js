@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-top";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-score";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2616,14 +2616,14 @@
     }
     wrap.hidden = false;
     if (summary && counts) {
-      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Домен принимает: ${counts.mx_ok}. Отброшенных: ${counts.rejected}. На экране начало списка, всё целиком — в файле.`;
+      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Домен принимает: ${counts.mx_ok}. Отброшенных: ${counts.rejected}. На экране три лучших на компанию, полный список — в файле.`;
     }
     const cell = (value) => `<td>${enrichEscape(value || "—")}</td>`;
     const manager = (note) => String(note || "").split("; ").find((part) => part.startsWith("УК:")) || "";
     cBody.innerHTML = companies.map((r) => `<tr>${[r.name, r.site, r.director || manager(r.note), r.general_email, r.phone, String(r.personal_count ?? 0)].map(cell).join("")}</tr>`).join("");
     pBody.innerHTML = (contacts || [])
-      .map((r) => `<tr>${[r.company, r.fio, r.position, r.email, ENRICH_CLASS[r.klass] || r.klass, ENRICH_STATUS[r.status] || r.status].map(cell).join("")}</tr>`)
-      .join("") || `<tr><td colspan="6">${$("#enrich-only")?.value ? "С таким статусом адресов нет" : "Личных адресов пока нет"}</td></tr>`;
+      .map((r) => `<tr>${[r.score, r.company, r.fio, r.position, r.email, ENRICH_CLASS[r.klass] || r.klass, ENRICH_STATUS[r.status] || r.status].map(cell).join("")}</tr>`)
+      .join("") || `<tr><td colspan="7">${$("#enrich-only")?.value ? "С таким статусом адресов нет" : "Личных адресов пока нет"}</td></tr>`;
   }
 
   function setEnrichButtons(running, data) {

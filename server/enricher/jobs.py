@@ -21,7 +21,7 @@ from server.enricher.egrul import get_company
 from server.enricher.emails import Email, classify_emails, company_styles, mail_domain, pick_general
 from server.enricher.logutil import job_logger, setup_enrich_logger
 from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local
-from server.enricher.output import write_csv, write_xlsx
+from server.enricher.output import catch_all_company_note, write_csv, write_xlsx
 from server.enricher.remote import RemoteVerifier
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
 from server.enricher.verify import HunterBudget, ReoonBudget, smtp_port_open, verify_addresses
@@ -196,6 +196,9 @@ async def process_record(
     stage("check")
 
     rows = list(contacts.values())
+    catch_all = catch_all_company_note(rows)
+    if catch_all and catch_all not in notes:
+        notes.append(catch_all)
     company = {
         "inn": record.inn,
         "name": title,

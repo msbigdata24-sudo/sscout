@@ -96,10 +96,13 @@ def test_guess_skips_address_that_is_already_in_the_file():
 def test_status_filter_looks_through_all_rows_not_first_200():
     job_id = uuid.uuid4().hex[:12]
     db.create_enrich_job(job_id, inns=["1"], warnings=[], input_data={})
-    rows = [{"email": f"a{i}@firma.ru", "klass": "A", "status": "mx_ok"} for i in range(250)]
-    rows.append({"email": "bad@firma.ru", "klass": "A", "status": "invalid"})
+    rows = [
+        {"inn": "1", "email": f"a{i}@firma.ru", "klass": "A", "source": "sbis", "status": "mx_ok"}
+        for i in range(250)
+    ]
+    rows.append({"inn": "1", "email": "bad@firma.ru", "klass": "A", "source": "sbis", "status": "invalid"})
     db.add_enrich_row(job_id, 0, {"name": "Компания"}, rows, [])
-    assert len(api.enrich_status(job_id, only="")["contacts"]) == 200
+    assert len(api.enrich_status(job_id, only="")["contacts"]) == 3
     assert [c["email"] for c in api.enrich_status(job_id, only="invalid")["contacts"]] == ["bad@firma.ru"]
 
 
@@ -158,20 +161,47 @@ def test_reoon_catch_all_is_not_verified():
     assert reoon_verdict({"status": "invalid"})[0] == "invalid"
 
 
-def test_top_lpr_keeps_five_and_skips_general():
-    from server.enricher.output import top_lpr
+def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
+    from server.enricher.output import CATCH_ALL_COMPANY, catch_all_company_note, lpr_score, screen_top, top_lpr
+    from server.enricher.verify import NOTE_CATCH_ALL
 
-    rows = [{"inn": "1", "klass": "B", "position": "", "source": "sbis", "email": "info@firma.ru", "status": ""}]
-    rows += [
-        {"inn": "1", "klass": "A", "position": "", "source": "sbis", "email": f"a{i}@firma.ru", "status": "mx_ok"}
-        for i in range(6)
-    ]
-    rows += [
-        {"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "guessed",
-         "email": "dir@firma.ru", "status": "mx_ok"},
-    ]
-    top = top_lpr(rows)
-    assert len(top) == 1 and top[0]["email"] == "dir@firma.ru" and top[0]["score"] == 20
+    gorban = {
+        "inn": "2310040800", "company": "КТК-Р", "klass": "guessed", "source": "guessed",
+        "position": "Руководитель", "fio": "Горбань", "email": "nikolay.gorban@cpcpipe.ru",
+        "status": "verified", "note": "директор: адрес подобран по шаблону; проверено через Reoon",
+    }
+    yaskin = {
+        "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "guessed", "source": "guessed",
+        "position": "Руководитель", "fio": "Яскин", "email": "sergey.yaskin@lukoil.com",
+        "status": "risky", "note": f"директор: адрес подобран по шаблону; {NOTE_CATCH_ALL}",
+    }
+    sbis_person = {
+        "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "A", "source": "sbis",
+        "position": "", "fio": "Из выгрузки", "email": "person@lukoil.com", "status": "mx_ok", "note": "",
+    }
+    sales = {
+        "inn": "1624004583", "company": "Казанский жировой", "klass": "A", "source": "site",
+        "position": "Директор по продажам", "fio": "Фахрутдинов", "email": "sales@kazan.ru",
+        "status": "mx_ok", "note": "",
+    }
+    general = {"inn": "1", "klass": "B", "source": "sbis", "position": "", "email": "info@firma.ru", "status": ""}
+    assert lpr_score(gorban) == 55
+    assert lpr_score(yaskin) == 20
+    assert lpr_score(sbis_person) == 45
+    assert lpr_score(sales) == 65
+    top = top_lpr([general, yaskin, gorban, sbis_person, sales])
+    assert general["email"] not in [row["email"] for row in top]
+    order = [row["email"] for row in top]
+    assert order.index(sales["email"]) < order.index(gorban["email"]) < order.index(sbis_person["email"]) < order.index(yaskin["email"])
+    assert catch_all_company_note([yaskin]) == CATCH_ALL_COMPANY
+    assert catch_all_company_note([gorban]) == ""
+    shown = screen_top([sbis_person, yaskin] + [
+        {"inn": "8608048498", "klass": "A", "source": "sbis", "email": f"a{i}@lukoil.com", "status": "mx_ok"}
+        for i in range(4)
+    ])
+    assert len(shown) == 3
+    assert all(row["score"] == 45 for row in shown)
+    assert yaskin["email"] not in [row["email"] for row in shown]
 
 
 def test_top_only_workbook_has_one_sheet():
