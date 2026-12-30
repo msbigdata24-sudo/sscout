@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -27,6 +28,7 @@ COMPANY_COLUMNS = (
     ("guessed_count", "Подобранных почт", 17), ("verified_count", "Верифицированных", 18),
     ("revenue_text", "Выручка", 16), ("note", "Примечание", 52),
 )
+TOP_COLUMNS = (("score", "Балл", 8),) + CONTACT_COLUMNS
 REJECTED_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("email", "Email", 40), ("klass", "Класс", 9),
     ("reason", "Почему не взят", 52),
@@ -71,9 +73,58 @@ def _write_sheet(wb: Workbook, title: str, columns, rows: Rows) -> None:
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{count}"
 
 
+_LPR_RE = re.compile(r"директор|коммерч|продаж|роп|закуп|финанс|собств", re.IGNORECASE)
+_STATUS_RANK = {"verified": 0, "risky": 1, "mx_ok": 2, "unknown": 3, "invalid": 4}
+
+
+def lpr_score(row: dict[str, Any]) -> int:
+    score = 0
+    if _LPR_RE.search(row.get("position") or ""):
+        score += 40
+    if row.get("status") == "verified":
+        score += 30
+    if row.get("source") == "guessed":
+        score += 20
+    if row.get("source") in {"site", "hh"}:
+        score += 10
+    return score
+
+
+def is_lpr_row(row: dict[str, Any]) -> bool:
+    """Общий ящик без должности продавцу не нужен. Нужен человек или подобранный адрес."""
+    if row.get("klass") == "B":
+        return False
+    return bool(row.get("position")) or row.get("source") in {"guessed", "site", "hh"}
+
+
+def top_lpr(contacts: list[dict[str, Any]], per_company: int = 5) -> list[dict[str, Any]]:
+    """До пяти адресов на компанию: сначала подтверждённые, потом с должностью."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in contacts:
+        if is_lpr_row(row):
+            grouped.setdefault(str(row.get("inn") or ""), []).append(row)
+    out: list[dict[str, Any]] = []
+    for rows in grouped.values():
+        ranked = sorted(
+            rows,
+            key=lambda row: (
+                _STATUS_RANK.get(row.get("status") or "", 5),
+                -lpr_score(row),
+                row.get("email") or "",
+            ),
+        )
+        for row in ranked[:per_company]:
+            out.append({**row, "score": lpr_score(row)})
+    return out
+
+
 def write_xlsx(target: Path | io.BytesIO, companies: Rows, contacts: Rows, rejected: Rows) -> None:
+    # Список короткий, его можно собрать в памяти. Полные листы по-прежнему пишутся потоком.
+    rows = list(contacts)
     wb = Workbook(write_only=True)
-    _write_sheet(wb, "Контакты", CONTACT_COLUMNS, contacts)
+    _write_sheet(wb, "ЛПР (топ)", TOP_COLUMNS, top_lpr(rows))
+    _write_sheet(wb, "Контакты", CONTACT_COLUMNS, rows)
+    _write_sheet(wb, "Общие адреса", CONTACT_COLUMNS, (row for row in rows if row.get("klass") == "B"))
     _write_sheet(wb, "Компании", COMPANY_COLUMNS, companies)
     _write_sheet(wb, "Отброшенные", REJECTED_COLUMNS, rejected)
     wb.save(target)

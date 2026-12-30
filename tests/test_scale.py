@@ -132,7 +132,7 @@ def test_stopped_job_continues_from_where_it_was(monkeypatch):
     assert seen == ["0", "1", "2", "3", "4"]
     assert db.enrich_counts(job["id"])["mx_ok"] == 5
     book = load_workbook(ENRICH_DIR / f"{job['id']}.xlsx")
-    assert [ws.max_row for ws in book.worksheets] == [6, 6, 1]
+    assert [ws.max_row for ws in book.worksheets] == [1, 6, 1, 6, 1]
     assert (ENRICH_DIR / f"{job['id']}.csv").read_bytes().startswith("\ufeffИНН;".encode("utf-8"))
 
 

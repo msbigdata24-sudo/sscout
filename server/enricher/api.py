@@ -12,6 +12,7 @@ from server.config import (
     ENRICH_MAX_INNS,
     HUNTER_API_KEY,
     HUNTER_LIMIT,
+    REOON_API_KEY,
     SMTP_VERIFIER_KEY,
     SMTP_VERIFIER_URL,
     ZENROWS_API_KEY,
@@ -112,6 +113,7 @@ def enrich_settings():
         "concurrency": ENRICH_CONCURRENCY,
         "hunter": bool(HUNTER_API_KEY),
         "hunter_limit": HUNTER_LIMIT,
+        "reoon": bool(REOON_API_KEY),
         "zenrows": bool(ZENROWS_API_KEY),
         "verifier": bool(SMTP_VERIFIER_URL and SMTP_VERIFIER_KEY),
     }

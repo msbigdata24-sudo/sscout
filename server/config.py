@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
 # Меняется при каждом значимом релизе — проверка, что Render подтянул новый код.
-BUILD_VERSION = "2026-12-30-enrich-card"
+BUILD_VERSION = "2026-12-30-enrich-lpr"
 
 MAX_EXPORT_PHONES = 6
 
@@ -32,6 +32,10 @@ ENRICH_CONCURRENCY = max(1, min(20, int(os.getenv("ENRICH_CONCURRENCY", "10"))))
 # Платная проверка подобранных адресов. Без ключа не используется.
 HUNTER_API_KEY = os.getenv("HUNTER_API_KEY", "").strip()
 HUNTER_LIMIT = max(0, int(os.getenv("HUNTER_LIMIT", "100")))
+# Платная проверка ящика, когда порт 25 закрыт. Пустой ключ — не используется.
+# https://www.reoon.com/articles/api-documentation-of-reoon-email-verifier/
+REOON_API_KEY = os.getenv("REOON_API_KEY", "").strip()
+REOON_LIMIT = max(0, int(os.getenv("REOON_LIMIT", "200")))
 # Свой сервер проверки ящиков (verifier/) для случая, когда здесь порт 25 закрыт.
 SMTP_VERIFIER_URL = os.getenv("SMTP_VERIFIER_URL", "").strip()
 SMTP_VERIFIER_KEY = os.getenv("SMTP_VERIFIER_KEY", "").strip()

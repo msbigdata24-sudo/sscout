@@ -24,7 +24,7 @@ from server.enricher.names import guess_locals, is_person_name, local_matches_pe
 from server.enricher.output import write_csv, write_xlsx
 from server.enricher.remote import RemoteVerifier
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
-from server.enricher.verify import HunterBudget, smtp_port_open, verify_addresses
+from server.enricher.verify import HunterBudget, ReoonBudget, smtp_port_open, verify_addresses
 from server.enricher.website import SiteResult, find_people
 
 MAX_RESUMES = 3
@@ -59,7 +59,7 @@ def _digits_phone(raw: str) -> str:
 
 async def process_record(
     record: Record, options: Options, *, smtp_ok: bool, log, stage, hunter: HunterBudget | None = None,
-    remote: RemoteVerifier | None = None,
+    reoon: ReoonBudget | None = None, remote: RemoteVerifier | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     stage("file")
     notes = list(record.notes)
@@ -86,13 +86,19 @@ async def process_record(
 
     domain = mail_domain(emails)
     site = sites[0] if sites else ""
-    crawl_domain = site or ("" if is_public_mail(domain) else domain)
+    # Первый адрес в файле бывает мёртвым: тогда берём следующий, не больше трёх.
+    candidates = list(dict.fromkeys(sites or ([domain] if domain and not is_public_mail(domain) else [])))
 
     found = SiteResult()
-    if options.site_people and crawl_domain:
-        found = await find_people(crawl_domain, options.http_timeout, proxy_dead=options.zenrows)
-        if found.note:
-            notes.append(found.note)
+    if options.site_people and candidates:
+        for candidate in candidates[:3]:
+            found = await find_people(candidate, options.http_timeout, proxy_dead=options.zenrows)
+            if found.note:
+                notes.append(f"{candidate}: {found.note}")
+            if found.pages_ok:
+                site = candidate
+                break
+    crawl_domain = site or ("" if is_public_mail(domain) else domain)
     stage("site")
 
     company_phone = main_phone(clean_phones(record.phones_raw))
@@ -165,6 +171,7 @@ async def process_record(
             inn=record.inn or record.key,
             use_smtp=options.smtp and smtp_ok,
             hunter=hunter if options.smtp else None,
+            reoon=reoon if options.smtp else None,
             remote=remote,
             # Платим только за догадки: адреса из выгрузки и с сайта кто-то уже записал.
             hunter_for={a for a in to_check if contacts[a]["klass"] == "guessed"},
@@ -203,6 +210,9 @@ async def process_record(
         "guessed_count": sum(1 for c in rows if c["klass"] == "guessed"),
         "verified_count": sum(1 for c in rows if c["status"] == "verified"),
         "note": "; ".join(notes),
+        "site_state": "open" if found.pages_ok else (
+            "closed" if "закрыт" in found.note else "dead" if found.note else "none"
+        ),
     }
     log.info(
         "{} — {}: личных {}, подобрано {}, отброшено {}, людей с сайта {}",
@@ -215,7 +225,7 @@ def _level(note: str) -> str:
     """Уровень строки в логе на экране: сбой компании, беда с сайтом или обычный ход."""
     if note.startswith("ошибка:"):
         return "ERROR"
-    if any(mark in note for mark in ("не открылся", "отдаёт ошибки", "слишком долго", "не помог", "закрыт для робота", "сайт:")):
+    if any(mark in note for mark in ("не открылся", "отдаёт ошибки", "слишком долго", "не помог", "закрыт для робота", "чужой адрес", "сайт:")):
         return "WARNING"
     return "INFO"
 
@@ -266,6 +276,7 @@ async def _work(job_id: str) -> None:
     save()
     smtp_ok = False
     hunter = None
+    reoon = None
     remote = None
     if options.smtp:
         own = RemoteVerifier()
@@ -288,6 +299,12 @@ async def _work(job_id: str) -> None:
             logs.append(f"INFO · Hunter подключён: проверит до {hunter.left} подобранных адресов")
         else:
             hunter = None
+        reoon = ReoonBudget()
+        if reoon.left and not (remote and smtp_ok):
+            logs.append(f"INFO · Reoon подключён: проверит до {reoon.left} подобранных адресов")
+        else:
+            reoon = None
+        stages["check_kind"] = 1 if smtp_ok else 0
     save()
 
     sem = asyncio.Semaphore(options.concurrency)
@@ -300,13 +317,17 @@ async def _work(job_id: str) -> None:
             label = record.name or record.inn or record.key
             try:
                 company, contacts, rejected = await process_record(
-                    record, options, smtp_ok=smtp_ok, log=log, stage=stage, hunter=hunter, remote=remote
+                    record, options, smtp_ok=smtp_ok, log=log, stage=stage, hunter=hunter, reoon=reoon, remote=remote
                 )
             except Exception as exc:
                 log.exception("{} — пропущена из-за сбоя: {}", record.key, exc)
                 company, contacts, rejected = {"inn": record.inn, "name": label, "note": f"ошибка: {exc}"}, [], []
             db.add_enrich_row(job_id, index, company, contacts, rejected)
             done += 1
+            state = company.get("site_state")
+            if state in {"open", "closed", "dead"}:
+                stages[f"site_{state}"] = stages.get(f"site_{state}", 0) + 1
+            stages["verified_n"] = stages.get("verified_n", 0) + int(company.get("verified_count") or 0)
             note = company.get("note") or ""
             line = f"{done}/{total} · {label} · личных почт {company.get('personal_count', 0)}"
             if note:
@@ -320,6 +341,8 @@ async def _work(job_id: str) -> None:
 
     if remote and remote.stopped:
         logs.append(f"WARNING · {remote.stopped}")
+    if reoon and reoon.used:
+        logs.append(f"INFO · Проверено через Reoon: {reoon.used}" + (f" ({reoon.stopped})" if reoon.stopped else ""))
     if hunter and hunter.used:
         logs.append(f"INFO · Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
     logs.append("INFO · Собираю файл…")

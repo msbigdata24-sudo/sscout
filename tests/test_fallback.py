@@ -47,7 +47,7 @@ def test_dead_site_costs_nothing_without_the_checkbox(monkeypatch):
 def test_dead_site_opens_through_zenrows_without_js(monkeypatch):
     asked = _dead_site(monkeypatch, PAGE)
     result = asyncio.run(website.find_people(_domain(), proxy_dead=True))
-    assert len(asked) == 3 and not any(js for _url, js in asked)
+    assert len(asked) == 3 and asked[0][0].endswith("/") and not any(js for _url, js in asked)
     assert result.note == "сайт открыт через ZenRows"
     assert [p.fio for p in result.people] == ["Петров Иван Сергеевич"]
 
@@ -124,6 +124,54 @@ def test_card_site_comes_only_from_the_site_block():
     footer = '<a href="https://reestr.digital.gov.ru/reestr/1">реестр</a><a href="https://partner.ru">партнёр</a>'
     assert egrul._site_from_rusprofile_html(footer) == ""
     assert egrul._site_from_rusprofile_html("<p>Сайт</p><p>firma.ru</p>" + footer) == "firma.ru"
+
+
+def test_parked_domain_is_not_the_company_site(monkeypatch):
+    async def parked(_client, url):
+        return 200, "<html><body>" + "<p>домен продаётся</p>" * 40 + "</body></html>", "https://www.reg.ru/shop"
+
+    monkeypatch.setattr(website, "_direct", parked)
+    result = asyncio.run(website.find_people(_domain()))
+    assert result.note == "сайт ведёт на чужой адрес" and result.pages_ok == 0
+
+
+def test_jsonld_person_is_read():
+    html = (
+        '<script type="application/ld+json">'
+        '{"@type":"Person","name":"Петров Иван Сергеевич","jobTitle":"Коммерческий директор"}'
+        "</script>"
+    )
+    people = website.extract_people(html)
+    assert [(p.fio, p.position) for p in people] == [("Петров Иван Сергеевич", "Коммерческий директор")]
+
+
+def test_challenge_page_counts_as_blocked():
+    assert website._looks_blocked(200, '<script src="https://servicepipe.tech/x.js"></script>')
+    assert website._looks_blocked(200, "<title>Доступ ограничен</title>")
+
+
+def test_reoon_catch_all_is_not_verified():
+    from server.enricher.verify import NOTE_CATCH_ALL, reoon_verdict
+
+    assert reoon_verdict({"status": "catch_all", "is_catch_all": True}) == ("risky", NOTE_CATCH_ALL)
+    assert reoon_verdict({"status": "safe", "is_deliverable": True, "is_catch_all": False})[0] == "verified"
+    assert reoon_verdict({"status": "invalid"})[0] == "invalid"
+
+
+def test_top_lpr_keeps_five_and_skips_general():
+    from server.enricher.output import top_lpr
+
+    rows = [{"inn": "1", "klass": "B", "position": "", "source": "sbis", "email": "info@firma.ru", "status": ""}]
+    rows += [
+        {"inn": "1", "klass": "A", "position": "", "source": "sbis", "email": f"a{i}@firma.ru", "status": "mx_ok"}
+        for i in range(6)
+    ]
+    rows += [
+        {"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "guessed",
+         "email": "dir@firma.ru", "status": "mx_ok"},
+    ]
+    top = top_lpr(rows)
+    assert len(top) == 1 and top[0]["email"] == "dir@firma.ru" and top[0]["score"] == 20
 
 
 def test_log_levels():

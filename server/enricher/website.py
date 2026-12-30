@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from dataclasses import asdict, dataclass, field
 from urllib.parse import urljoin, urlparse
@@ -14,16 +15,24 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from server.config import ZENROWS_API_KEY
 from server.db import db
 from server.enricher.emails import clean_email
+from server.enricher.names import is_person_name
 from server.enricher.net import fetch, gate
 from server.fetcher import _headers, _via_zenrows
 
-PAGE_PATHS = ("/contacts", "/kontakty", "/team", "/rukovodstvo", "/management", "/about", "/o-kompanii")
+PAGE_PATHS = (
+    "/rukovodstvo", "/about/rukovodstvo", "/team", "/management", "/leadership",
+    "/contacts", "/kontakty", "/about", "/o-kompanii",
+)
+# Через ZenRows каждая страница платная, поэтому берём главную и ещё три, сначала про руководство.
+PROXY_PATHS = ("/rukovodstvo", "/about/rukovodstvo", "/team", "/contacts", "/kontakty")
 _LINK_WORDS = ("контакт", "руководств", "команда", "менеджмент", "о компании", "contact", "management", "team")
 MAX_PAGES = 7
 MAX_PROXY_PAGES = 3
 PAGE_TIMEOUT = 10
 SITE_BUDGET = 60
 CACHE_DAYS = 14
+# Прошлый кэш запоминал страницу-заглушку как «сайт открыт». Новые разборы пишем отдельно.
+CACHE_KIND = "site-v2"
 
 POSITION_RE = re.compile(
     # Приставка обязательна в захвате: «зам. директора по продажам» — не директор по продажам.
@@ -121,14 +130,22 @@ def extract_people(html: str) -> list[SitePerson]:
             known.email = person.email
         if len(people) >= 12:
             break
+    for person in people_from_jsonld(html):
+        known = people.get(person.fio.lower())
+        if known is None:
+            people[person.fio.lower()] = person
+        elif not known.email:
+            known.email = person.email
     return list(people.values())
 
 
 def _looks_blocked(status: int, html: str) -> bool:
-    """403, заглушка с cookie или пустая оболочка, которую рисует JavaScript."""
+    """403, заглушка с cookie, проверка «вы робот» или пустая оболочка."""
     if status in (401, 403, 429, 503):
         return True
     low = (html or "").lower()
+    if any(mark in low for mark in ("servicepipe.tech", "js-challenge", "доступ ограничен")):
+        return True
     if len(low) < 2500 and ("location.reload" in low or "beget=begetok" in low):
         return True
     if status < 400 and "<script" in low:
@@ -137,6 +154,42 @@ def _looks_blocked(status: int, html: str) -> bool:
             node.decompose()
         return len(body.text(separator=" ").strip()) < 200
     return False
+
+
+def _same_site(final: str, domain: str) -> bool:
+    """Главная не должна уводить на магазин доменов или другой сайт."""
+    host = urlparse(final or "").netloc.lower().removeprefix("www.")
+    own = (domain or "").lower().removeprefix("www.")
+    return not host or host == own or host.endswith("." + own)
+
+
+def people_from_jsonld(html: str) -> list[SitePerson]:
+    """Некоторые сайты кладут руководство в блок JSON-LD с типом Person."""
+    found: list[SitePerson] = []
+
+    def walk(node) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        kind = node.get("@type")
+        kinds = kind if isinstance(kind, list) else [kind]
+        title = " ".join(str(node.get("jobTitle") or "").split())
+        name = normalize_fio(str(node.get("name") or ""))
+        if "Person" in kinds and is_person_name(name) and POSITION_RE.search(title):
+            raw_email = str(node.get("email") or "").split("?")[0]
+            found.append(SitePerson(fio=name, position=title[0].upper() + title[1:], email=clean_email(raw_email)))
+        for value in node.values():
+            walk(value)
+
+    for raw in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html or "", re.S | re.I):
+        try:
+            walk(json.loads(raw.strip()))
+        except ValueError:
+            continue
+    return found
 
 
 async def _direct(client: httpx.AsyncClient, url: str) -> tuple[int, str, str]:
@@ -188,6 +241,9 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
         if not status:
             root = f"http://{domain}/"
             status, html, final = await _direct(client, root)
+        if status and status < 400 and not _same_site(final, domain):
+            result.note = "сайт ведёт на чужой адрес"
+            return
         blocked = _looks_blocked(status, html)
         # Сайт не ответил серверу: из России через прокси он может открыться. Это платно, только по галочке.
         dead = not blocked and (not status or status >= 500)
@@ -209,18 +265,28 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
 
         if result.used_proxy:
             no_credits = False
+            queue = [root]
+            seen: set[str] = set()
             async with httpx.AsyncClient(timeout=httpx.Timeout(40)) as proxy:
-                for url in [root, urljoin(root, "/contacts"), urljoin(root, "/kontakty")][:MAX_PROXY_PAGES]:
+                while queue and len(seen) < MAX_PROXY_PAGES:
+                    url = queue.pop(0)
+                    if url in seen:
+                        continue
+                    seen.add(url)
                     # Отрисовка дороже в 2,5 раза и нужна против защиты, а не против недоступности.
                     page, code = await _via_proxy(proxy, url, js_render=blocked)
-                    if page:
-                        take(page)
-                    elif code == 402:
+                    if code == 402:
                         # 402 у ZenRows — кончились кредиты или достигнут лимит ключа.
                         no_credits = True
                         break
-                    elif dead and url == root:
-                        break
+                    if not page or _looks_blocked(code or 200, page):
+                        if url == root and dead:
+                            break
+                        continue
+                    take(page)
+                    if url == root:
+                        more = _extra_links(page, url) + [urljoin(root, path) for path in PROXY_PATHS]
+                        queue.extend(item for item in more if item not in seen)
             if result.pages_ok:
                 result.note = "сайт открыт через ZenRows"
             elif no_credits:
@@ -246,7 +312,7 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
 
 
 async def find_people(domain: str, page_timeout: float = PAGE_TIMEOUT, proxy_dead: bool = False) -> SiteResult:
-    cached = db.cache_get("site", domain, CACHE_DAYS)
+    cached = db.cache_get(CACHE_KIND, domain, CACHE_DAYS)
     if cached:
         cached["people"] = [SitePerson(**p) for p in cached["people"]]
         return SiteResult(**cached)
@@ -260,5 +326,5 @@ async def find_people(domain: str, page_timeout: float = PAGE_TIMEOUT, proxy_dea
     except Exception as exc:
         result.note = f"сайт: {type(exc).__name__}"
     if result.pages_ok:
-        db.cache_set("site", domain, asdict(result))
+        db.cache_set(CACHE_KIND, domain, asdict(result))
     return result

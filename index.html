@@ -979,6 +979,7 @@
     .enrich-stages li { font-size: 13px; color: var(--muted); border-top: 6px solid var(--surface-2); padding-top: 6px;
       background: linear-gradient(var(--accent), var(--accent)) no-repeat left top / var(--fill, 0%) 3px; }
     .enrich-stages strong { display: block; color: var(--text); font-size: 14px; }
+    .enrich-stages li.is-short { background-image: linear-gradient(var(--warn), var(--warn)); }
     @media (max-width: 640px) { .enrich-stages { grid-template-columns: 1fr 1fr; } }
     .enrich-tables h3 {
       font-family: var(--font-display);
@@ -1560,6 +1561,7 @@
             <li data-stage="site"><strong>Сайт</strong><span>0</span></li>
             <li data-stage="check"><strong>Валидация</strong><span>0</span></li>
           </ol>
+          <p class="field-hint" id="enrich-stage-note"></p>
           <div class="log-panel" id="enrich-logs"></div>
         </div>
 

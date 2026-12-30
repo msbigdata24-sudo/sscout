@@ -33,6 +33,10 @@ services:
         sync: false
       - key: HUNTER_LIMIT
         sync: false
+      - key: REOON_API_KEY
+        sync: false
+      - key: REOON_LIMIT
+        sync: false
       - key: SMTP_VERIFIER_URL
         sync: false
       - key: SMTP_VERIFIER_KEY

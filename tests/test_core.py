@@ -137,7 +137,7 @@ def test_pipeline_without_network(monkeypatch, tmp_path):
     buf = io.BytesIO()
     write_xlsx(buf, [company], contacts, rejected)
     book = load_workbook(buf)
-    assert book.sheetnames == ["Контакты", "Компании", "Отброшенные"]
+    assert book.sheetnames == ["ЛПР (топ)", "Контакты", "Общие адреса", "Компании", "Отброшенные"]
     write_csv(tmp_path / "a.csv", contacts)
     assert (tmp_path / "a.csv").read_bytes().startswith("\ufeffИНН;".encode("utf-8"))
 

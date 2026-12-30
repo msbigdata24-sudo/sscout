@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-card";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-lpr";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2554,12 +2554,39 @@
   }
 
   function setEnrichStages(stages, total) {
+    const open = Number(stages?.site_open || 0);
+    const dead = Number(stages?.site_dead || 0);
+    const closed = Number(stages?.site_closed || 0);
+    const verified = Number(stages?.verified_n || 0);
+    const mailOnly = stages?.check_kind === 0;
     $$("#enrich-stages li").forEach((item) => {
-      const value = Number(stages?.[item.dataset.stage] || 0);
-      item.style.setProperty("--fill", `${total ? Math.min(100, Math.round(100 * value / total)) : 0}%`);
+      const name = item.dataset.stage;
+      const tried = Number(stages?.[name] || 0);
+      let shown = tried;
+      let short = false;
+      if (name === "site" && (open || dead || closed)) {
+        shown = open;
+        short = open < tried;
+      }
+      if (name === "check" && mailOnly) {
+        shown = verified;
+        short = true;
+      }
+      item.classList.toggle("is-short", short);
+      item.style.setProperty("--fill", `${total ? Math.min(100, Math.round(100 * shown / total)) : 0}%`);
       const span = item.querySelector("span");
-      if (span) span.textContent = total ? `${value} из ${total}` : "0";
+      if (!span) return;
+      if (name === "site" && (open || dead || closed)) span.textContent = total ? `открыто ${open} из ${total}` : "0";
+      else if (name === "check" && mailOnly) span.textContent = `подтверждено ${verified}`;
+      else span.textContent = total ? `${tried} из ${total}` : "0";
     });
+    const note = $("#enrich-stage-note");
+    if (note) {
+      const parts = [];
+      if (open || dead || closed) parts.push(`Сайт: ${open} открыто, ${dead} не открылись, ${closed} закрыты для робота.`);
+      if (mailOnly) parts.push("Валидация: ящики не проверялись, виден только почтовый домен.");
+      note.textContent = parts.join(" ");
+    }
   }
 
   function renderEnrichLogs(logs) {

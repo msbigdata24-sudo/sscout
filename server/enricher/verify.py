@@ -27,7 +27,7 @@ import dns.resolver
 import httpx
 from loguru import logger
 
-from server.config import HUNTER_API_KEY, HUNTER_LIMIT
+from server.config import HUNTER_API_KEY, HUNTER_LIMIT, REOON_API_KEY, REOON_LIMIT
 from server.db import db
 
 SMTP_TIMEOUT = 5
@@ -36,6 +36,9 @@ SMTP_CACHE_DAYS = 7
 MX_MEMORY_SECONDS = 3600
 MX_HOSTS_TRIED = 2
 HUNTER_URL = "https://api.hunter.io/v2/email-verifier"
+# Документация Reoon: https://www.reoon.com/articles/api-documentation-of-reoon-email-verifier/
+# Только power: режим quick помечает несуществующий ящик как годный, если домен в порядке.
+REOON_URL = "https://emailverifier.reoon.com/api/v1/verify"
 DOH_URL = "https://dns.google/resolve"
 # У Hunter предел 10 запросов в секунду и 300 в минуту.
 HUNTER_INTERVAL = 0.25
@@ -72,6 +75,29 @@ class HunterBudget:
         self.left -= 1
         self.used += 1
         return True
+
+
+class ReoonBudget(HunterBudget):
+    """Та же копилка, другой ключ. Пустой ключ — ноль проверок."""
+
+    def __init__(self, limit: int = REOON_LIMIT, key: str = REOON_API_KEY) -> None:
+        super().__init__(limit, key)
+
+
+def reoon_verdict(payload: dict) -> Verdict | None:
+    """Ответ power-режима Reoon. catch_all не считаем подтверждением ящика."""
+    status = str(payload.get("status") or "")
+    if payload.get("is_catch_all") or status == "catch_all":
+        return "risky", NOTE_CATCH_ALL
+    if status == "safe" and payload.get("is_deliverable"):
+        return "verified", "проверено через Reoon"
+    if status in {"invalid", "disabled", "disposable", "spamtrap"}:
+        return "invalid", "Reoon: ящик не работает"
+    if status == "role_account":
+        return "risky", "Reoon: служебный ящик, не человек"
+    if status in {"unknown", "inbox_full"}:
+        return "unknown", "Reoon не смог подтвердить ящик"
+    return None
 
 
 def smtp_port_open() -> bool:
@@ -202,6 +228,29 @@ def _verify_domain_sync(domain: str, addresses: list[str], use_smtp: bool) -> di
     return {a: ("mx_ok", "почтовый сервер не ответил, ящик не проверялся") for a in addresses}
 
 
+async def _reoon_one(client: httpx.AsyncClient, address: str, budget: ReoonBudget) -> Verdict | None:
+    """None — ответа нет или ключ не принят, оставляем прежний статус."""
+    try:
+        resp = await client.get(REOON_URL, params={"email": address, "key": budget.key, "mode": "power"})
+    except httpx.HTTPError as exc:
+        logger.warning("Reoon: {}", type(exc).__name__)
+        return None
+    if resp.status_code == 200:
+        try:
+            return reoon_verdict(resp.json())
+        except ValueError:
+            return None
+    if resp.status_code in (401, 403):
+        budget.stopped = "ключ Reoon не принят"
+    elif resp.status_code == 429:
+        budget.stopped = "лимит Reoon исчерпан"
+    else:
+        logger.warning("Reoon ответил {}", resp.status_code)
+        return None
+    logger.warning("Reoon: {}", budget.stopped)
+    return None
+
+
 async def _hunter_one(client: httpx.AsyncClient, address: str, budget: HunterBudget) -> Verdict | None:
     """None — ответа нет, оставляем то, что было."""
     global _hunter_next
@@ -244,6 +293,7 @@ async def verify_addresses(
     use_smtp: bool = True,
     hunter: HunterBudget | None = None,
     hunter_for: set[str] | None = None,
+    reoon: ReoonBudget | None = None,
     remote=None,
 ) -> dict[str, Verdict]:
     """{адрес: (статус, пояснение)}. Одно соединение на домен."""
@@ -275,6 +325,25 @@ async def verify_addresses(
     await asyncio.gather(*[one(d, items) for d, items in pending.items()])
 
     paid = [a for a in (hunter_for or set()) if a in result and result[a][0] == "mx_ok"]
+    if reoon and paid:
+        async with httpx.AsyncClient(timeout=70) as client:
+            caught: set[str] = set()
+            for address in sorted(paid, key=addresses.index):
+                domain = address.split("@")[1]
+                if domain in caught:
+                    result[address] = ("risky", NOTE_CATCH_ALL)
+                    remember(address, result[address])
+                    continue
+                if not reoon.take():
+                    break
+                verdict = await _reoon_one(client, address, reoon)
+                if not verdict:
+                    continue
+                if verdict[1] == NOTE_CATCH_ALL:
+                    caught.add(domain)
+                result[address] = verdict
+                remember(address, verdict)
+        paid = [a for a in paid if result[a][0] == "mx_ok"]
     if hunter and paid:
         async with httpx.AsyncClient(timeout=30) as client:
             for address in sorted(paid, key=addresses.index):
