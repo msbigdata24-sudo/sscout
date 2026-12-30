@@ -148,7 +148,7 @@ class Database:
                     """
                 )
                 have = {row["name"] for row in conn.execute("PRAGMA table_info(enrich_jobs)")}
-                for column in ("stages_json", "input_json", "resumes"):
+                for column in ("stages_json", "input_json", "resumes", "finished_at"):
                     if column not in have:
                         conn.execute(f"ALTER TABLE enrich_jobs ADD COLUMN {column} TEXT")
                 conn.commit()
@@ -343,6 +343,7 @@ class Database:
         output_path: str | None = None,
         log_path: str | None = None,
         stages: dict[str, int] | None = None,
+        finished_at: str | None = None,
     ) -> None:
         values = {
             "updated_at": _utc_now(),
@@ -353,6 +354,7 @@ class Database:
             "output_path": output_path,
             "log_path": log_path,
             "stages_json": None if stages is None else json.dumps(stages),
+            "finished_at": finished_at,
         }
         fields = {name: value for name, value in values.items() if value is not None}
         sql = f"UPDATE enrich_jobs SET {', '.join(f'{name} = ?' for name in fields)} WHERE id = ?"
@@ -360,8 +362,8 @@ class Database:
 
     def get_enrich_job(self, job_id: str) -> dict[str, Any] | None:
         rows = self._query(
-            "SELECT id, status, warnings_json, logs_json, done, total, error, output_path, stages_json "
-            "FROM enrich_jobs WHERE id = ?",
+            "SELECT id, status, warnings_json, logs_json, done, total, error, output_path, stages_json, "
+            "updated_at, finished_at FROM enrich_jobs WHERE id = ?",
             (job_id,),
         )
         if not rows:
@@ -377,6 +379,8 @@ class Database:
             "error": row["error"],
             "output_path": row["output_path"],
             "stages": json.loads(row["stages_json"] or "{}"),
+            "updated_at": row["updated_at"],
+            "finished_at": row["finished_at"] or "",
         }
 
     def get_enrich_input(self, job_id: str) -> dict[str, Any] | None:

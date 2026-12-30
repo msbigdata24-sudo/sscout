@@ -248,6 +248,17 @@ def test_arkhbum_fallback_comes_from_mail_not_public():
     assert all(not host.endswith(("mail.ru", "yandex.ru", "gmail.com")) for host in hosts)
 
 
+def test_finish_time_is_moscow_and_goes_into_filename():
+    from server.enricher.api import _download_name
+    from server.enricher.jobs import moscow_finish
+
+    shown, stamp = moscow_finish("2026-12-30T20:20:00+00:00")
+    assert shown == "30.12.2026, 23:20"
+    assert stamp == "2026-12-30_2320"
+    name = _download_name("16cadfd09557", {"finished_at": "2026-12-30T20:20:00+00:00"}, ".xlsx")
+    assert name == "enrich-16cadfd09557-2026-12-30_2320.xlsx"
+
+
 def test_top_only_workbook_has_one_sheet():
     import io
 

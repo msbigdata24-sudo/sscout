@@ -20,7 +20,7 @@ from server.config import (
 )
 from server.db import db
 from server.enricher.inn import parse_inn_list
-from server.enricher.jobs import Options, resume_job, start_job, stop_job
+from server.enricher.jobs import Options, moscow_finish, resume_job, start_job, stop_job
 from server.enricher.output import screen_top, write_xlsx
 from server.enricher.sbis import UI_FIELDS, Record, parse_file, preview_file
 
@@ -155,8 +155,24 @@ def enrich_status(job_id: str, only: str = Query(default="")):
         "error": job["error"],
         "download": f"/api/enrich/{job_id}.xlsx" if ready else "",
         "download_csv": f"/api/enrich/{job_id}.csv" if ready else "",
+        "finished_label": _finished_label(job) if ready else "",
         "can_resume": status in {"stopped", "error"} and done < total,
     }
+
+
+def _finished_iso(job: dict) -> str:
+    return job.get("finished_at") or job.get("updated_at") or ""
+
+
+def _finished_label(job: dict) -> str:
+    shown, _stamp = moscow_finish(_finished_iso(job))
+    return f"Обработка закончилась {shown} по Москве" if shown else ""
+
+
+def _download_name(job_id: str, job: dict, suffix: str) -> str:
+    _shown, stamp = moscow_finish(_finished_iso(job))
+    tail = f"-{stamp}" if stamp else ""
+    return f"enrich-{job_id}{tail}{suffix}"
 
 
 @router.post("/stop/{job_id}")
@@ -181,7 +197,7 @@ def _result_file(job_id: str, suffix: str, media_type: str) -> FileResponse:
     path = ENRICH_DIR / f"{job_id}{suffix}"
     if job["status"] not in {"done", "stopped"} or not path.is_file():
         raise HTTPException(404, "Файл результата ещё не готов")
-    return FileResponse(path, media_type=media_type, filename=f"enrich-{job_id}{suffix}")
+    return FileResponse(path, media_type=media_type, filename=_download_name(job_id, job, suffix))
 
 
 @router.get("/{job_id}.xlsx")
@@ -203,7 +219,7 @@ def enrich_xlsx(job_id: str, only: str = Query(default="")):
     return StreamingResponse(
         buf,
         media_type=XLSX_TYPE,
-        headers={"Content-Disposition": f'attachment; filename="enrich-{job_id}-top.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="{_download_name(job_id, job, "-top.xlsx")}"'},
     )
 
 

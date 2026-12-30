@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-cache";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-time";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2688,6 +2688,11 @@
     renderEnrichPreview(data.companies, data.contacts, data.counts);
     const running = data.status === "running" || data.status === "pending";
     setEnrichButtons(running, data);
+    const finished = $("#enrich-finished");
+    if (finished) {
+      finished.hidden = !data.finished_label;
+      finished.textContent = data.finished_label || "";
+    }
     if (!running && enrichPollTimer) {
       finishEnrichPolling();
       if (data.status === "done") {

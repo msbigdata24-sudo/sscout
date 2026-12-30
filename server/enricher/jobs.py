@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -96,6 +97,20 @@ def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bo
         if len(picked) >= cap:
             break
     return set(picked)
+
+
+def moscow_finish(iso: str) -> tuple[str, str]:
+    """Время конца по Москве: для экрана и для имени файла."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if not iso:
+        return "", ""
+    moment = datetime.fromisoformat(iso)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo("UTC"))
+    local = moment.astimezone(ZoneInfo("Europe/Moscow"))
+    return local.strftime("%d.%m.%Y, %H:%M"), local.strftime("%Y-%m-%d_%H%M")
 
 
 def filter_by_revenue(records: list[Record], min_mln: float) -> tuple[list[Record], int]:
@@ -414,8 +429,14 @@ async def _work(job_id: str) -> None:
     save()
     out_path = await asyncio.to_thread(_write_files, job_id)
     status = "done" if _running.get(job_id) else "stopped"
-    logs[-1] = "INFO · Готово, файл можно скачать" if status == "done" else "WARNING · Остановлено, в файле то, что успели"
-    db.update_enrich_job(job_id, status=status, output_path=out_path, logs=logs[-80:])
+    finished_at = datetime.now(timezone.utc).isoformat()
+    shown, _stamp = moscow_finish(finished_at)
+    logs[-1] = (
+        f"INFO · Готово, файл можно скачать · {shown} по Москве"
+        if status == "done"
+        else f"WARNING · Остановлено, в файле то, что успели · {shown} по Москве"
+    )
+    db.update_enrich_job(job_id, status=status, output_path=out_path, logs=logs[-80:], finished_at=finished_at)
     log.info("задача {}: {}", job_id, status)
 
 
