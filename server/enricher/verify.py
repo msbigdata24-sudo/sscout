@@ -15,6 +15,7 @@ Hunter, подобранные адреса дополнительно пров�
 from __future__ import annotations
 
 import asyncio
+import os
 import random
 import smtplib
 import socket
@@ -152,7 +153,8 @@ def _smtp_session(host: str, domain: str, addresses: list[str]) -> dict[str, Ver
     out: dict[str, Verdict] = {}
     greeted = False
     try:
-        with smtplib.SMTP(timeout=SMTP_TIMEOUT) as smtp:
+        # SMTP_HELO задан на сервере проверки: почтовые серверы смотрят, кем мы назвались.
+        with smtplib.SMTP(timeout=SMTP_TIMEOUT, local_hostname=os.getenv("SMTP_HELO") or None) as smtp:
             smtp.connect(host, 25)
             smtp.ehlo_or_helo_if_needed()
             greeted = True
@@ -242,6 +244,7 @@ async def verify_addresses(
     use_smtp: bool = True,
     hunter: HunterBudget | None = None,
     hunter_for: set[str] | None = None,
+    remote=None,
 ) -> dict[str, Verdict]:
     """{адрес: (статус, пояснение)}. Одно соединение на домен."""
     result: dict[str, Verdict] = {}
@@ -259,7 +262,10 @@ async def verify_addresses(
     async def one(domain: str, items: list[str]) -> None:
         lock = _domain_locks.setdefault(domain, asyncio.Lock())
         async with lock:
-            got = await asyncio.to_thread(_verify_domain_sync, domain, items, use_smtp)
+            got = await remote.check(items) if remote and use_smtp else None
+            if got is None:
+                # Свой сервер не ответил — здесь порт закрыт, остаётся проверка домена.
+                got = await asyncio.to_thread(_verify_domain_sync, domain, items, use_smtp and not remote)
         for address, verdict in got.items():
             result[address] = verdict
             # Окончательные ответы запоминаем, сомнительные перепроверим в следующий раз.

@@ -2,6 +2,7 @@
 data/*.db
 data/enrich/
 data/test-tmp/
+.venv/
 logs/
 __pycache__/
 *.pyc

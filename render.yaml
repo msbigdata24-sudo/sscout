@@ -33,3 +33,7 @@ services:
         sync: false
       - key: HUNTER_LIMIT
         sync: false
+      - key: SMTP_VERIFIER_URL
+        sync: false
+      - key: SMTP_VERIFIER_KEY
+        sync: false

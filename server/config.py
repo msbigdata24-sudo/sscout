@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
 # Меняется при каждом значимом релизе — проверка, что Render подтянул новый код.
-BUILD_VERSION = "2026-12-30-enrich-filter"
+BUILD_VERSION = "2026-12-30-enrich-verifier"
 
 MAX_EXPORT_PHONES = 6
 
@@ -32,6 +32,9 @@ ENRICH_CONCURRENCY = max(1, min(20, int(os.getenv("ENRICH_CONCURRENCY", "10"))))
 # Платная проверка подобранных адресов. Без ключа не используется.
 HUNTER_API_KEY = os.getenv("HUNTER_API_KEY", "").strip()
 HUNTER_LIMIT = max(0, int(os.getenv("HUNTER_LIMIT", "100")))
+# Свой сервер проверки ящиков (verifier/) для случая, когда здесь порт 25 закрыт.
+SMTP_VERIFIER_URL = os.getenv("SMTP_VERIFIER_URL", "").strip()
+SMTP_VERIFIER_KEY = os.getenv("SMTP_VERIFIER_KEY", "").strip()
 ENRICH_DIR = Path(os.getenv("ENRICH_DIR", str(ROOT / "data" / "enrich")))
 CRAWL_CONCURRENCY = max(1, min(15, int(os.getenv("CRAWL_CONCURRENCY", "5"))))
 FILTER_ALIVE_CONCURRENCY = max(4, min(20, int(os.getenv("FILTER_ALIVE_CONCURRENCY", "16"))))

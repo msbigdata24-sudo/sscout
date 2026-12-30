@@ -12,6 +12,8 @@ from server.config import (
     ENRICH_MAX_INNS,
     HUNTER_API_KEY,
     HUNTER_LIMIT,
+    SMTP_VERIFIER_KEY,
+    SMTP_VERIFIER_URL,
     ZENROWS_API_KEY,
 )
 from server.db import db
@@ -111,6 +113,7 @@ def enrich_settings():
         "hunter": bool(HUNTER_API_KEY),
         "hunter_limit": HUNTER_LIMIT,
         "zenrows": bool(ZENROWS_API_KEY),
+        "verifier": bool(SMTP_VERIFIER_URL and SMTP_VERIFIER_KEY),
     }
 
 

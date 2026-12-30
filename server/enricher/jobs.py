@@ -22,6 +22,7 @@ from server.enricher.emails import Email, classify_emails, company_styles, mail_
 from server.enricher.logutil import job_logger, setup_enrich_logger
 from server.enricher.names import guess_locals, local_matches_person, name_from_local
 from server.enricher.output import write_csv, write_xlsx
+from server.enricher.remote import RemoteVerifier
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
 from server.enricher.verify import HunterBudget, smtp_port_open, verify_addresses
 from server.enricher.website import SiteResult, find_people
@@ -57,7 +58,8 @@ def _digits_phone(raw: str) -> str:
 
 
 async def process_record(
-    record: Record, options: Options, *, smtp_ok: bool, log, stage, hunter: HunterBudget | None = None
+    record: Record, options: Options, *, smtp_ok: bool, log, stage, hunter: HunterBudget | None = None,
+    remote: RemoteVerifier | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     stage("file")
     notes = list(record.notes)
@@ -162,6 +164,7 @@ async def process_record(
             inn=record.inn or record.key,
             use_smtp=options.smtp and smtp_ok,
             hunter=hunter if options.smtp else None,
+            remote=remote,
             # Платим только за догадки: адреса из выгрузки и с сайта кто-то уже записал.
             hunter_for={a for a in to_check if contacts[a]["klass"] == "guessed"},
         )
@@ -262,13 +265,23 @@ async def _work(job_id: str) -> None:
     save()
     smtp_ok = False
     hunter = None
+    remote = None
     if options.smtp:
-        smtp_ok = await asyncio.to_thread(smtp_port_open)
-        logs.append(
-            "INFO · Порт 25 открыт: проверяю сами ящики"
-            if smtp_ok
-            else "WARNING · Порт 25 на этом сервере закрыт: ящики не проверяю, только домены (статус mx_ok)"
-        )
+        own = RemoteVerifier()
+        if own:
+            problem = await own.problem()
+            if problem:
+                logs.append(f"WARNING · Сервер проверки ящиков: {problem}")
+            else:
+                remote, smtp_ok = own, True
+                logs.append("INFO · Ящики проверяю через отдельный сервер")
+        if not remote:
+            smtp_ok = await asyncio.to_thread(smtp_port_open)
+            logs.append(
+                "INFO · Порт 25 открыт: проверяю сами ящики"
+                if smtp_ok
+                else "WARNING · Порт 25 на этом сервере закрыт: ящики не проверяю, только домены (статус mx_ok)"
+            )
         hunter = HunterBudget()
         if hunter.left:
             logs.append(f"INFO · Hunter подключён: проверит до {hunter.left} подобранных адресов")
@@ -286,7 +299,7 @@ async def _work(job_id: str) -> None:
             label = record.name or record.inn or record.key
             try:
                 company, contacts, rejected = await process_record(
-                    record, options, smtp_ok=smtp_ok, log=log, stage=stage, hunter=hunter
+                    record, options, smtp_ok=smtp_ok, log=log, stage=stage, hunter=hunter, remote=remote
                 )
             except Exception as exc:
                 log.exception("{} — пропущена из-за сбоя: {}", record.key, exc)
@@ -304,6 +317,8 @@ async def _work(job_id: str) -> None:
 
     await asyncio.gather(*[one(i, r) for i, r in enumerate(records) if i not in finished])
 
+    if remote and remote.stopped:
+        logs.append(f"WARNING · {remote.stopped}")
     if hunter and hunter.used:
         logs.append(f"INFO · Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
     logs.append("INFO · Собираю файл…")

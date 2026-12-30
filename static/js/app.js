@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-filter";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-verifier";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2749,9 +2749,11 @@
     toast("Новые компании не начинаю, начатые доделаю");
   }
 
-  async function checkEnrichZenrows() {
+  async function checkEnrichSettings() {
     const res = await fetch(`${API_BASE}/api/enrich/settings`);
     const data = await res.json();
+    const smtpHint = $("#enrich-smtp-hint");
+    if (smtpHint && data.verifier) smtpHint.textContent = "Ящики проверяет отдельный сервер.";
     const box = $("#enrich-zenrows");
     const hint = $("#enrich-zenrows-hint");
     if (!box || data.zenrows) return;
@@ -2761,7 +2763,7 @@
   }
 
   function bindEnrichUi() {
-    checkEnrichZenrows().catch(() => {});
+    checkEnrichSettings().catch(() => {});
     $("#enrich-only")?.addEventListener("change", () => pollEnrichJob().catch(() => {}));
     $("#btn-enrich-start")?.addEventListener("click", () => startEnrich());
     $("#btn-enrich-stop")?.addEventListener("click", () => stopEnrich());
