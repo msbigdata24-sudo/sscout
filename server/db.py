@@ -139,6 +139,12 @@ class Database:
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (kind, key)
                     );
+                    CREATE TABLE IF NOT EXISTS reoon_cache (
+                        email TEXT PRIMARY KEY,
+                        status TEXT NOT NULL,
+                        note TEXT NOT NULL DEFAULT '',
+                        checked_at TEXT NOT NULL
+                    );
                     """
                 )
                 have = {row["name"] for row in conn.execute("PRAGMA table_info(enrich_jobs)")}
@@ -448,6 +454,36 @@ class Database:
         if age.days >= max_age_days:
             return None
         return json.loads(row["value_json"])
+
+    def reoon_get(self, email: str, max_age_days: int = 30) -> dict[str, str] | None:
+        """Готовый ответ Reoon, если ему меньше max_age_days. Иначе None."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT status, note, checked_at FROM reoon_cache WHERE email = ?",
+                    (email.lower(),),
+                ).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(row["checked_at"])
+        if age.days >= max_age_days:
+            return None
+        return {"status": row["status"], "note": row["note"] or ""}
+
+    def reoon_put(self, email: str, status: str, note: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO reoon_cache (email, status, note, checked_at) VALUES (?, ?, ?, ?)",
+                    (email.lower(), status, note, _utc_now()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
     def cache_set(self, kind: str, key: str, value: dict[str, Any]) -> None:
         with self._lock:

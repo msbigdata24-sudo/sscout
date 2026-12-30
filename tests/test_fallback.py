@@ -204,6 +204,50 @@ def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
     assert yaskin["email"] not in [row["email"] for row in shown]
 
 
+def test_reoon_cache_roundtrip_and_pick_limit():
+    from server.db import db
+    from server.enricher.jobs import reoon_pick
+
+    db.reoon_put("dir@firma.ru", "verified", "проверено через Reoon")
+    hit = db.reoon_get("dir@firma.ru", 30)
+    assert hit == {"status": "verified", "note": "проверено через Reoon"}
+    contacts = {
+        "dir@firma.ru": {"email": "dir@firma.ru", "klass": "guessed", "source": "guessed",
+                         "position": "Руководитель", "note": "директор: адрес подобран по шаблону", "status": ""},
+        "d2@firma.ru": {"email": "d2@firma.ru", "klass": "guessed", "source": "guessed",
+                        "position": "Руководитель", "note": "директор: адрес подобран по шаблону", "status": ""},
+        "sales@firma.ru": {"email": "sales@firma.ru", "klass": "guessed", "source": "guessed",
+                           "position": "Директор по продажам", "note": "сотрудник с сайта: адрес подобран по шаблону", "status": ""},
+        "a@firma.ru": {"email": "a@firma.ru", "klass": "A", "source": "sbis", "position": "", "note": "", "status": "mx_ok"},
+        "boss@mail.ru": {"email": "boss@mail.ru", "klass": "guessed", "source": "guessed",
+                         "position": "Руководитель", "note": "директор: адрес подобран по шаблону", "status": ""},
+    }
+    picked = reoon_pick(contacts, 2, include_sbis=False)
+    assert picked == {"dir@firma.ru", "d2@firma.ru"}
+    assert "a@firma.ru" not in reoon_pick(contacts, 5, include_sbis=False)
+    assert "boss@mail.ru" not in reoon_pick(contacts, 5, include_sbis=True)
+    assert "a@firma.ru" in reoon_pick(contacts, 5, include_sbis=True)
+
+
+def test_arkhbum_fallback_comes_from_mail_not_public():
+    from pathlib import Path
+
+    from server.enricher.emails import classify_emails
+    from server.enricher.jobs import mail_fallback_hosts
+    from server.enricher.sbis import parse_file
+
+    path = Path(__file__).resolve().parents[2] / "Приложения" / "Венеция-юбилеи-2027" / "1997-1-50.xlsx"
+    if not path.is_file():
+        return
+    records, _errors = parse_file(path.read_bytes(), path.name, limit=50)
+    record = next(item for item in records if item.inn == "2903003430")
+    emails = classify_emails(record.emails_raw, site_domains=["db.appm.ru"], company_name=record.name)
+    hosts = mail_fallback_hosts(emails, ["db.appm.ru"], record.name)
+    assert "arkhbum.ru" in hosts
+    assert "db.appm.ru" not in hosts
+    assert all(not host.endswith(("mail.ru", "yandex.ru", "gmail.com")) for host in hosts)
+
+
 def test_top_only_workbook_has_one_sheet():
     import io
 

@@ -131,8 +131,9 @@ def test_pipeline_without_network(monkeypatch, tmp_path):
     )
     assert stages == ["file", "mail", "site", "check"]
     assert company["general_email"] == "info@romashka.ru" and company["personal_count"] == 1
-    # Сервер подтвердил один вариант — остальные догадки по директору убраны.
-    assert [c["email"] for c in contacts if c["klass"] == "guessed"] == ["p.petrov@romashka.ru"]
+    # Оба варианта остаются, даже если один уже подтвердился.
+    guessed = sorted(c["email"] for c in contacts if c["klass"] == "guessed")
+    assert len(guessed) == 2 and "p.petrov@romashka.ru" in guessed
     assert [r["email"] for r in rejected] == ["petr@mail.ru"]
     buf = io.BytesIO()
     write_xlsx(buf, [company], contacts, rejected)

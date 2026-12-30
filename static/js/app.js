@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-score";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-cache";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2753,8 +2753,9 @@
     body.append("max_companies", String(Number($("#enrich-max")?.value || 1000)));
     body.append("concurrency", String(Number($("#enrich-parallel")?.value || 10)));
     body.append("http_timeout", String(Number($("#enrich-timeout")?.value || 10)));
-    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"], ["zenrows", "#enrich-zenrows"]]
+    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"], ["zenrows", "#enrich-zenrows"], ["reoon_sbis", "#enrich-reoon-sbis"]]
       .forEach(([name, selector]) => body.append(name, $(selector)?.checked ? "true" : "false"));
+    body.append("reoon_n", String(Number($("#enrich-reoon-n")?.value || 5)));
     body.append("min_revenue", String(Number($("#enrich-revenue")?.value || 0)));
     unlockEnrichSound();
     setEnrichButtons(true, null);

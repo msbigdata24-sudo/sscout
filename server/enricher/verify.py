@@ -82,6 +82,8 @@ class ReoonBudget(HunterBudget):
 
     def __init__(self, limit: int = REOON_LIMIT, key: str = REOON_API_KEY) -> None:
         super().__init__(limit if VERIFY_VIA_API else 0, key if VERIFY_VIA_API else "")
+        self.cached = 0
+        self.credits = 0
 
 
 def reoon_verdict(payload: dict) -> Verdict | None:
@@ -299,7 +301,14 @@ async def verify_addresses(
     """{адрес: (статус, пояснение)}. Одно соединение на домен."""
     result: dict[str, Verdict] = {}
     pending: dict[str, list[str]] = {}
+    paid_set = hunter_for or set()
     for address in dict.fromkeys(addresses):
+        if reoon and address in paid_set:
+            hit = db.reoon_get(address, 30)
+            if hit:
+                result[address] = (hit["status"], hit["note"])
+                reoon.cached += 1
+                continue
         cached = db.cache_get("email", f"{inn}|{address}", SMTP_CACHE_DAYS) or db.cache_get(
             "email", address, SMTP_CACHE_DAYS
         )
@@ -332,22 +341,28 @@ async def verify_addresses(
     paid = [a for a in (hunter_for or set()) if a in result and result[a][0] == "mx_ok"]
     if reoon and paid:
         async with httpx.AsyncClient(timeout=70) as client:
-            caught: set[str] = set()
+            caught = {
+                address.split("@")[1]
+                for address, verdict in result.items()
+                if verdict[1] == NOTE_CATCH_ALL
+            }
             for address in sorted(paid, key=addresses.index):
                 domain = address.split("@")[1]
                 if domain in caught:
                     result[address] = ("risky", NOTE_CATCH_ALL)
-                    remember(address, result[address])
+                    db.reoon_put(address, "risky", NOTE_CATCH_ALL)
                     continue
                 if not reoon.take():
                     break
                 verdict = await _reoon_one(client, address, reoon)
                 if not verdict:
                     continue
+                if verdict[0] != "unknown":
+                    reoon.credits += 1
+                db.reoon_put(address, verdict[0], verdict[1])
                 if verdict[1] == NOTE_CATCH_ALL:
                     caught.add(domain)
                 result[address] = verdict
-                remember(address, verdict)
         paid = [a for a in paid if result[a][0] == "mx_ok"]
     if hunter and paid:
         async with httpx.AsyncClient(timeout=30) as client:

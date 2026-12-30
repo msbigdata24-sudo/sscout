@@ -16,12 +16,12 @@ from loguru import logger
 
 from server.config import ENRICH_CONCURRENCY, ENRICH_DIR
 from server.db import db
-from server.enricher.domains import is_public_mail
+from server.enricher.domains import brands_related, is_directory_site, is_public_mail, registrable
 from server.enricher.egrul import get_company
-from server.enricher.emails import Email, classify_emails, company_styles, mail_domain, pick_general
+from server.enricher.emails import Email, classify_emails, mail_domain, pick_general
 from server.enricher.logutil import job_logger, setup_enrich_logger
 from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local
-from server.enricher.output import catch_all_company_note, write_csv, write_xlsx
+from server.enricher.output import catch_all_company_note, lpr_score, write_csv, write_xlsx
 from server.enricher.remote import RemoteVerifier
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
 from server.enricher.verify import HunterBudget, ReoonBudget, smtp_port_open, verify_addresses
@@ -44,6 +44,58 @@ class Options:
     min_revenue_mln: float = 50.0
     concurrency: int = ENRICH_CONCURRENCY
     http_timeout: float = 10.0
+    reoon_n: int = 5
+    reoon_sbis: bool = False
+
+
+def mail_fallback_hosts(emails: list[Email], tried: list[str], company_name: str) -> list[str]:
+    """Корпоративные домены из почты, если сайт из файла не открылся."""
+    tried_roots = {registrable(host) for host in tried if host}
+    found: list[str] = []
+    for email in emails:
+        if email.klass not in "AB" or is_public_mail(email.domain) or is_directory_site(email.domain):
+            continue
+        host = registrable(email.domain)
+        if not host or host in tried_roots or host in found:
+            continue
+        found.append(host)
+    words = [w for w in (company_name or "").lower().replace('"', " ").split() if len(w) >= 4]
+
+    def related(host: str) -> bool:
+        if any(brands_related(host, old) for old in tried):
+            return True
+        token = host.split(".")[0]
+        return any(token in word or word in token for word in words if len(token) >= 4)
+
+    found.sort(key=lambda host: (0 if related(host) else 1, host))
+    return found[:2]
+
+
+def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bool) -> set[str]:
+    """Кого проверять через Reoon: сначала догадки директора, потом остальные ЛПР по баллу."""
+    cap = max(1, min(20, int(limit or 5)))
+    directors: list[dict[str, Any]] = []
+    rest: list[dict[str, Any]] = []
+    for row in contacts.values():
+        domain = (row.get("email") or "").split("@")[-1]
+        if is_public_mail(domain):
+            continue
+        if row.get("klass") == "guessed" and "директор" in str(row.get("note") or "").lower():
+            directors.append(row)
+        elif row.get("klass") == "guessed" or row.get("source") == "site":
+            rest.append(row)
+        elif include_sbis and row.get("klass") == "A" and row.get("source") == "sbis":
+            rest.append(row)
+    directors.sort(key=lambda row: row.get("email") or "")
+    rest.sort(key=lambda row: (-lpr_score(row), row.get("email") or ""))
+    picked: list[str] = []
+    for row in directors + rest:
+        email = row.get("email") or ""
+        if email and email not in picked:
+            picked.append(email)
+        if len(picked) >= cap:
+            break
+    return set(picked)
 
 
 def filter_by_revenue(records: list[Record], min_mln: float) -> tuple[list[Record], int]:
@@ -98,6 +150,15 @@ async def process_record(
             if found.pages_ok:
                 site = candidate
                 break
+        if not found.pages_ok:
+            for extra in mail_fallback_hosts(emails, candidates, name):
+                found = await find_people(extra, options.http_timeout, proxy_dead=options.zenrows)
+                notes.append(f"сайт фолбэк: {extra} (из email)")
+                if found.note and not found.pages_ok:
+                    notes.append(f"{extra}: {found.note}")
+                if found.pages_ok:
+                    site = extra
+                    break
     crawl_domain = site or ("" if is_public_mail(domain) else domain)
     stage("site")
 
@@ -147,10 +208,10 @@ async def process_record(
 
     guesses: dict[str, list[str]] = {}
     if options.guess and domain and not is_public_mail(domain):
-        styles = company_styles(emails)
         in_file = {e.address for e in emails}
         for fio, position, note in targets[:6]:
-            for local in guess_locals(fio, styles):
+            # Одно правило на всех: имя.фамилия и буква.фамилия.
+            for local in guess_locals(fio, ["first.last", "f.last"]):
                 address = f"{local}@{domain}"
                 # Уже найденный или отброшенный адрес из выгрузки догадкой не дублируем.
                 if address in contacts or address in in_file:
@@ -174,7 +235,7 @@ async def process_record(
             reoon=reoon if options.smtp else None,
             remote=remote,
             # Платим только за догадки: адреса из выгрузки и с сайта кто-то уже записал.
-            hunter_for={a for a in to_check if contacts[a]["klass"] == "guessed"},
+            hunter_for=reoon_pick(contacts, options.reoon_n, options.reoon_sbis),
         )
         for address, (status, why) in statuses.items():
             if status == "blocked":
@@ -186,13 +247,11 @@ async def process_record(
             contacts[address]["status"] = status
             if why:
                 contacts[address]["note"] = "; ".join(p for p in (contacts[address]["note"], why) if p)
-    # Подтвердился один вариант или сервер отверг адрес — лишние догадки не нужны.
-    for addresses in guesses.values():
-        alive = [a for a in addresses if a in contacts]
-        confirmed = [a for a in alive if contacts[a]["status"] == "verified"]
-        for address in alive:
-            if (confirmed and address not in confirmed) or contacts[address]["status"] == "invalid":
-                contacts.pop(address, None)
+    # Оба варианта оставляем. На catch-all ящик не проверить — так и пишем.
+    for address, row in contacts.items():
+        if row.get("klass") == "guessed" and row.get("status") == "risky" and "принимает любые" in (row.get("note") or ""):
+            if "не проверяемо" not in row["note"]:
+                row["note"] = f"{row['note']}; не проверяемо"
     stage("check")
 
     rows = list(contacts.values())
@@ -344,8 +403,11 @@ async def _work(job_id: str) -> None:
 
     if remote and remote.stopped:
         logs.append(f"WARNING · {remote.stopped}")
-    if reoon and reoon.used:
-        logs.append(f"INFO · Проверено через Reoon: {reoon.used}" + (f" ({reoon.stopped})" if reoon.stopped else ""))
+    if reoon and (reoon.used or reoon.cached):
+        line = f"INFO · Reoon: запросов {reoon.used}, из кэша {reoon.cached}, кредитов потрачено ~{reoon.credits}"
+        if reoon.stopped:
+            line += f" ({reoon.stopped})"
+        logs.append(line)
     if hunter and hunter.used:
         logs.append(f"INFO · Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
     logs.append("INFO · Собираю файл…")
