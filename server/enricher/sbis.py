@@ -66,6 +66,15 @@ def find_header_row(rows: list[list[str]]) -> int:
     return best
 
 
+_OWN_COLUMNS = {"email", "класс", "статус", "источник", "примечание"}
+OWN_FILE_ERROR = "Это готовый файл Скаута, а не выгрузка. Загрузите исходную выгрузку из СБИС."
+
+
+def is_own_result(rows: list[list[str]]) -> bool:
+    """Готовый файл читается без директоров и сайтов: вместо выгрузки выходит обрезок."""
+    return bool(rows) and _OWN_COLUMNS <= {norm_header(cell or "") for cell in rows[0]}
+
+
 @dataclass
 class Record:
     key: str
@@ -126,6 +135,8 @@ def records_from_rows(
     errors: list[str] = []
     if not rows:
         return [], ["Пустой файл"]
+    if is_own_result(rows):
+        return [], [OWN_FILE_ERROR]
     header_idx = find_header_row(rows)
     if header_idx < 0 and not overrides:
         header: list[str] = []
@@ -205,6 +216,8 @@ def preview_file(raw: bytes, filename: str) -> dict:
     rows, error = read_table(raw, filename)
     if error or not rows:
         return {"error": error or "Пустой файл"}
+    if is_own_result(rows):
+        return {"error": OWN_FILE_ERROR}
     idx = find_header_row(rows)
     header = rows[idx] if idx >= 0 else []
     mapping = detect_mapping(header)

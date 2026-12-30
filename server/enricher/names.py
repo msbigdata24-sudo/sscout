@@ -79,6 +79,18 @@ def _initials(word: str) -> set[str]:
     return out
 
 
+_NOT_NAME_WORDS = {"общество", "компания", "организация", "партнерство", "директор", "управляющий"}
+_NAME_WORD_RE = re.compile(r"[а-яё]+(?:-[а-яё]+)*")
+
+
+def is_person_name(text: str) -> bool:
+    """В карточке на месте директора бывает управляющая фирма или две фамилии сразу."""
+    words = (text or "").lower().split()
+    return 2 <= len(words) <= 4 and all(
+        _NAME_WORD_RE.fullmatch(w) and w.replace("ё", "е") not in _NOT_NAME_WORDS for w in words
+    )
+
+
 def split_fio(fio: str) -> tuple[str, str, str]:
     parts = (fio or "").split()
     last = parts[0] if parts else ""

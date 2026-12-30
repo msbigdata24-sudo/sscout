@@ -20,7 +20,7 @@ from server.enricher.domains import is_public_mail
 from server.enricher.egrul import get_company
 from server.enricher.emails import Email, classify_emails, company_styles, mail_domain, pick_general
 from server.enricher.logutil import job_logger, setup_enrich_logger
-from server.enricher.names import guess_locals, local_matches_person, name_from_local
+from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local
 from server.enricher.output import write_csv, write_xlsx
 from server.enricher.remote import RemoteVerifier
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
@@ -76,7 +76,8 @@ async def process_record(
     if record.inn and (no_domain or no_director):
         card = await get_company(record.inn)
         name = name or card.name
-        director = director or ("" if record.manager_company else card.ceo_name)
+        if not record.manager_company and is_person_name(card.ceo_name):
+            director = director or card.ceo_name
         if card.website and not sites:
             sites = [card.website]
             emails = classify_emails(record.emails_raw, site_domains=sites, company_name=name)

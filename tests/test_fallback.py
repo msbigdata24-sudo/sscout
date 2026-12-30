@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from server.db import db  # noqa: E402
-from server.enricher import api, jobs, website  # noqa: E402
-from server.enricher.names import guess_locals  # noqa: E402
+from server.enricher import api, egrul, jobs, sbis, website  # noqa: E402
+from server.enricher.names import guess_locals, is_person_name  # noqa: E402
 from server.enricher.sbis import Record  # noqa: E402
 
 PAGE = "<html><body><p>Коммерческий директор Петров Иван Сергеевич</p>" + "<p>текст о компании</p>" * 30 + "</body></html>"
@@ -101,6 +101,29 @@ def test_status_filter_looks_through_all_rows_not_first_200():
     db.add_enrich_row(job_id, 0, {"name": "Компания"}, rows, [])
     assert len(api.enrich_status(job_id, only="")["contacts"]) == 200
     assert [c["email"] for c in api.enrich_status(job_id, only="invalid")["contacts"]] == ["bad@firma.ru"]
+
+
+def test_own_result_file_is_refused():
+    rows = [
+        ["ИНН", "Компания", "ФИО", "Должность", "Email", "Класс", "Статус", "Телефон", "Источник", "Примечание"],
+        ["7453011758", "Компания", "", "", "info@firma.ru", "B", "", "", "sbis", ""],
+    ]
+    records, errors = sbis.records_from_rows(rows, limit=10)
+    assert records == [] and errors == [sbis.OWN_FILE_ERROR]
+
+
+def test_only_a_person_is_taken_as_director():
+    assert is_person_name("Иванов Александр Петрович")
+    assert is_person_name("Булут Эркан")
+    assert not is_person_name('ПУБЛИЧНОЕ АКЦИОНЕРНОЕ ОБЩЕСТВО "ДАЛЬНЕВОСТОЧНОЕ МОРСКОЕ ПАРОХОДСТВО"')
+    assert not is_person_name("Рудова Ольга Ивановна, ДИРЕКТОР: Копылов Алексей Геннадьевич")
+    assert not is_person_name("")
+
+
+def test_card_site_comes_only_from_the_site_block():
+    footer = '<a href="https://reestr.digital.gov.ru/reestr/1">реестр</a><a href="https://partner.ru">партнёр</a>'
+    assert egrul._site_from_rusprofile_html(footer) == ""
+    assert egrul._site_from_rusprofile_html("<p>Сайт</p><p>firma.ru</p>" + footer) == "firma.ru"
 
 
 def test_log_levels():

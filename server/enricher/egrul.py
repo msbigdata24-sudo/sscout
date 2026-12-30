@@ -65,6 +65,7 @@ def _norm_site(raw: str) -> str:
         "zakupki.gov.ru",
         "kad.arbitr.ru",
         "fips.ru",
+        "reestr.digital.gov.ru",
     )
     if any(host == d or host.endswith("." + d) for d in junk):
         return ""
@@ -317,33 +318,9 @@ def _site_from_rusprofile_html(html: str) -> str:
         return ""
     soup = BeautifulSoup(html, "html.parser")
     text = soup.get_text("\n", strip=True)
-    # Блок «Сайт» на карточке. Маску ░ пропускаем.
+    # Только блок «Сайт» на карточке: прочие ссылки на странице к компании не относятся.
     m = re.search(r"Сайт\s*\n\s*([^\n]+)", text)
-    if m:
-        site = _norm_site(m.group(1))
-        if site:
-            return site
-    for a in soup.find_all("a", href=True):
-        href = a.get("href") or ""
-        if href.startswith("http"):
-            site = _norm_site(href)
-            if site:
-                return site
-    return ""
-
-
-_CHECKO_SKIP_HOST = (
-    "checko.ru",
-    "yandex.ru",
-    "google.com",
-    "vk.com",
-    "max.ru",
-    "zakupki.gov.ru",
-    "kad.arbitr.ru",
-    "fips.ru",
-    "fssp.gov.ru",
-    "trudvsem.ru",
-)
+    return _norm_site(m.group(1)) if m else ""
 
 
 def _checko_name(title: str, inn: str, soup: BeautifulSoup) -> str:
@@ -447,21 +424,11 @@ async def fetch_checko(inn: str) -> Company:
     email = ""
     for a in soup.find_all("a", href=True):
         href = (a.get("href") or "").strip()
-        low = href.lower()
-        if low.startswith("mailto:"):
-            if not email:
-                cand = href[7:].split("?")[0].strip().lower()
-                if "@" in cand:
-                    email = cand
-            continue
-        if website:
-            continue
-        site = _norm_site(href)
-        if not site:
-            continue
-        if any(site == d or site.endswith("." + d) for d in _CHECKO_SKIP_HOST):
-            continue
-        website = site
+        if href.lower().startswith("mailto:"):
+            cand = href[7:].split("?")[0].strip().lower()
+            if "@" in cand:
+                email = cand
+                break
 
     if inn not in text and inn not in title:
         return Company(inn=inn, error="Checko не подтвердил ИНН на странице")
