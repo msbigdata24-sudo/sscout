@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import io
 import json
 from itertools import islice
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from server.config import (
     ENRICH_CONCURRENCY,
@@ -20,6 +21,7 @@ from server.config import (
 from server.db import db
 from server.enricher.inn import parse_inn_list
 from server.enricher.jobs import Options, resume_job, start_job, stop_job
+from server.enricher.output import write_xlsx
 from server.enricher.sbis import UI_FIELDS, Record, parse_file, preview_file
 
 router = APIRouter(prefix="/api/enrich", tags=["enrich"])
@@ -181,8 +183,26 @@ def _result_file(job_id: str, suffix: str, media_type: str) -> FileResponse:
 
 
 @router.get("/{job_id}.xlsx")
-def enrich_xlsx(job_id: str):
-    return _result_file(job_id, ".xlsx", XLSX_TYPE)
+def enrich_xlsx(job_id: str, only: str = Query(default="")):
+    if only != "top":
+        return _result_file(job_id, ".xlsx", XLSX_TYPE)
+    job = _job(job_id)
+    if job["status"] not in {"done", "stopped"}:
+        raise HTTPException(404, "Файл результата ещё не готов")
+    buf = io.BytesIO()
+    write_xlsx(
+        buf,
+        db.iter_enrich_rows(job_id, "company"),
+        db.iter_enrich_rows(job_id, "contacts"),
+        db.iter_enrich_rows(job_id, "rejected"),
+        top_only=True,
+    )
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type=XLSX_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="enrich-{job_id}-top.xlsx"'},
+    )
 
 
 @router.get("/{job_id}.csv")

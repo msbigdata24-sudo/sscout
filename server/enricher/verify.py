@@ -27,7 +27,7 @@ import dns.resolver
 import httpx
 from loguru import logger
 
-from server.config import HUNTER_API_KEY, HUNTER_LIMIT, REOON_API_KEY, REOON_LIMIT
+from server.config import HUNTER_API_KEY, HUNTER_LIMIT, REOON_API_KEY, REOON_LIMIT, VERIFY_VIA_API
 from server.db import db
 
 SMTP_TIMEOUT = 5
@@ -81,7 +81,7 @@ class ReoonBudget(HunterBudget):
     """Та же копилка, другой ключ. Пустой ключ — ноль проверок."""
 
     def __init__(self, limit: int = REOON_LIMIT, key: str = REOON_API_KEY) -> None:
-        super().__init__(limit, key)
+        super().__init__(limit if VERIFY_VIA_API else 0, key if VERIFY_VIA_API else "")
 
 
 def reoon_verdict(payload: dict) -> Verdict | None:
@@ -300,14 +300,19 @@ async def verify_addresses(
     result: dict[str, Verdict] = {}
     pending: dict[str, list[str]] = {}
     for address in dict.fromkeys(addresses):
-        cached = db.cache_get("email", f"{inn}|{address}", SMTP_CACHE_DAYS)
+        cached = db.cache_get("email", f"{inn}|{address}", SMTP_CACHE_DAYS) or db.cache_get(
+            "email", address, SMTP_CACHE_DAYS
+        )
         if cached:
             result[address] = (cached["status"], cached["note"])
         else:
             pending.setdefault(address.split("@")[1], []).append(address)
 
     def remember(address: str, verdict: Verdict) -> None:
-        db.cache_set("email", f"{inn}|{address}", {"status": verdict[0], "note": verdict[1]})
+        saved = {"status": verdict[0], "note": verdict[1]}
+        db.cache_set("email", f"{inn}|{address}", saved)
+        # Повторный прогон того же адреса не должен снова тратить кредит.
+        db.cache_set("email", address, saved)
 
     async def one(domain: str, items: list[str]) -> None:
         lock = _domain_locks.setdefault(domain, asyncio.Lock())

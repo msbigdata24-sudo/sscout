@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-lpr";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-top";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2580,12 +2580,17 @@
       else if (name === "check" && mailOnly) span.textContent = `подтверждено ${verified}`;
       else span.textContent = total ? `${tried} из ${total}` : "0";
     });
-    const note = $("#enrich-stage-note");
-    if (note) {
-      const parts = [];
-      if (open || dead || closed) parts.push(`Сайт: ${open} открыто, ${dead} не открылись, ${closed} закрыты для робота.`);
-      if (mailOnly) parts.push("Валидация: ящики не проверялись, виден только почтовый домен.");
-      note.textContent = parts.join(" ");
+    const siteNote = $("#enrich-site-note");
+    const checkNote = $("#enrich-check-note");
+    if (siteNote) {
+      siteNote.textContent = (open || dead || closed)
+        ? `Сайт: ${open} открыто, ${dead} не открылись, ${closed} закрыты для робота.`
+        : "";
+    }
+    if (checkNote) {
+      checkNote.textContent = mailOnly
+        ? `Валидация: подтверждено ${verified}, ящики не проверялись, виден только почтовый домен.`
+        : (stages?.check_kind === 1 ? `Валидация: подтверждено ${verified}.` : "");
     }
   }
 
@@ -2632,7 +2637,9 @@
       const link = $(selector);
       if (!link) return;
       link.hidden = !url;
-      if (url) link.href = `${API_BASE}${url}`;
+      if (!url) return;
+      const top = selector === "#btn-enrich-download" && $("#enrich-top-only")?.checked;
+      link.href = `${API_BASE}${url}${top ? "?only=top" : ""}`;
     });
   }
 

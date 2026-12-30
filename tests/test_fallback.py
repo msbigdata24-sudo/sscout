@@ -174,6 +174,19 @@ def test_top_lpr_keeps_five_and_skips_general():
     assert len(top) == 1 and top[0]["email"] == "dir@firma.ru" and top[0]["score"] == 20
 
 
+def test_top_only_workbook_has_one_sheet():
+    import io
+
+    from openpyxl import load_workbook
+
+    from server.enricher.output import write_xlsx
+
+    buf = io.BytesIO()
+    write_xlsx(buf, [], [{"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "guessed",
+                          "email": "dir@firma.ru", "status": "mx_ok"}], [], top_only=True)
+    assert load_workbook(buf).sheetnames == ["ЛПР (топ)"]
+
+
 def test_log_levels():
     assert jobs._level("ошибка: boom") == "ERROR"
     assert jobs._level("сайт не открылся") == "WARNING"

@@ -1511,6 +1511,7 @@
             <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint" id="enrich-smtp-hint">На Render порт 25 закрыт: без своего сервера проверки статус mx_ok (домен принимает почту).</span></span></label>
             <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
             <label><input type="checkbox" id="enrich-zenrows"><span>Не открылся сайт — пробовать через ZenRows<span class="hint" id="enrich-zenrows-hint">Платно: до 30 кредитов ZenRows на такую компанию.</span></span></label>
+            <label><input type="checkbox" id="enrich-top-only"><span>Только ЛПР (топ)<span class="hint">В Excel будет один лист, до 5 адресов на компанию.</span></span></label>
           </div>
 
           <div class="field enrich-revenue">
@@ -1561,7 +1562,8 @@
             <li data-stage="site"><strong>Сайт</strong><span>0</span></li>
             <li data-stage="check"><strong>Валидация</strong><span>0</span></li>
           </ol>
-          <p class="field-hint" id="enrich-stage-note"></p>
+          <p class="field-hint" id="enrich-site-note"></p>
+          <p class="field-hint" id="enrich-check-note"></p>
           <div class="log-panel" id="enrich-logs"></div>
         </div>
 

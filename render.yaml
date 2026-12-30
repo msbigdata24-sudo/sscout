@@ -35,6 +35,10 @@ services:
         sync: false
       - key: REOON_API_KEY
         sync: false
+      - key: VERIFIER_API_KEY
+        sync: false
+      - key: VERIFY_VIA_API
+        sync: false
       - key: REOON_LIMIT
         sync: false
       - key: SMTP_VERIFIER_URL

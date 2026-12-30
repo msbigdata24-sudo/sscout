@@ -118,15 +118,19 @@ def top_lpr(contacts: list[dict[str, Any]], per_company: int = 5) -> list[dict[s
     return out
 
 
-def write_xlsx(target: Path | io.BytesIO, companies: Rows, contacts: Rows, rejected: Rows) -> None:
+def write_xlsx(
+    target: Path | io.BytesIO, companies: Rows, contacts: Rows, rejected: Rows, *, top_only: bool = False
+) -> None:
     # Список короткий, его можно собрать в памяти. Полные листы по-прежнему пишутся потоком.
     rows = list(contacts)
     wb = Workbook(write_only=True)
     _write_sheet(wb, "ЛПР (топ)", TOP_COLUMNS, top_lpr(rows))
-    _write_sheet(wb, "Контакты", CONTACT_COLUMNS, rows)
-    _write_sheet(wb, "Общие адреса", CONTACT_COLUMNS, (row for row in rows if row.get("klass") == "B"))
-    _write_sheet(wb, "Компании", COMPANY_COLUMNS, companies)
-    _write_sheet(wb, "Отброшенные", REJECTED_COLUMNS, rejected)
+    if not top_only:
+        # Общие ящики — отдельный лист, в «Контактах» их больше нет.
+        _write_sheet(wb, "Контакты", CONTACT_COLUMNS, (row for row in rows if row.get("klass") != "B"))
+        _write_sheet(wb, "Общие адреса", CONTACT_COLUMNS, (row for row in rows if row.get("klass") == "B"))
+        _write_sheet(wb, "Компании", COMPANY_COLUMNS, companies)
+        _write_sheet(wb, "Отброшенные", REJECTED_COLUMNS, rejected)
     wb.save(target)
 
 
