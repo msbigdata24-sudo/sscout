@@ -966,8 +966,10 @@
     .enrich-checks label.is-off { color: var(--muted); }
     .enrich-revenue { max-width: 260px; }
     .enrich-revenue input { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; padding: 9px 11px; }
-    .enrich-columns, .enrich-manual { margin-bottom: 16px; }
-    .enrich-columns summary, .enrich-manual summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--accent-ink); }
+    .enrich-num input { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; padding: 9px 11px; }
+    .enrich-columns, .enrich-manual, .enrich-settings { margin-bottom: 16px; }
+    .enrich-settings[open] summary { margin-bottom: 10px; }
+    .enrich-columns summary, .enrich-manual summary, .enrich-settings summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--accent-ink); }
     .enrich-columns[open] summary, .enrich-manual[open] summary { margin-bottom: 10px; }
     .enrich-column-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
     .enrich-stages { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 0 0 12px; padding: 0; }
@@ -1491,7 +1493,7 @@
           <div class="field">
             <label for="enrich-file">Excel или CSV</label>
             <input class="enrich-file" type="file" id="enrich-file" accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain">
-            <p class="hint" id="enrich-file-hint">Выгрузка как есть, чистить не нужно. До 1000 компаний за запуск.</p>
+            <p class="hint" id="enrich-file-hint">Выгрузка как есть, чистить не нужно. Тысяча компаний и больше: лимит в настройках.</p>
           </div>
 
           <details class="enrich-columns" id="enrich-columns" hidden>
@@ -1501,8 +1503,8 @@
 
           <div class="enrich-checks">
             <label><input type="checkbox" id="enrich-use-site" checked><span>Использовать сайт из файла</span></label>
-            <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Подбор адреса директора по шаблону компании.</span></span></label>
-            <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint">На Render порт 25 закрыт: там проверяется только домен.</span></span></label>
+            <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Два самых вероятных адреса директора.</span></span></label>
+            <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint">На Render порт 25 закрыт: ящик не проверяется, статус mx_ok (домен принимает почту).</span></span></label>
             <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
             <label class="is-off"><input type="checkbox" disabled><span>HH-фолбэк<span class="hint">Пока не подключён.</span></span></label>
           </div>
@@ -1512,6 +1514,15 @@
             <input type="number" id="enrich-revenue" min="0" step="10" value="50">
             <p class="hint">0 — брать все компании.</p>
           </div>
+
+          <details class="enrich-settings">
+            <summary>Настройки</summary>
+            <div class="enrich-column-grid enrich-num">
+              <div><label for="enrich-max">Максимум компаний</label><input type="number" id="enrich-max" min="1" max="5000" value="1000"></div>
+              <div><label for="enrich-parallel">Параллельных задач</label><input type="number" id="enrich-parallel" min="1" max="20" value="10"></div>
+              <div><label for="enrich-timeout">Ждать сайт, секунд</label><input type="number" id="enrich-timeout" min="3" max="30" value="10"></div>
+            </div>
+          </details>
 
           <details class="enrich-manual">
             <summary>Нет файла СБИС — вставить ИНН</summary>
@@ -1525,6 +1536,7 @@
           <div class="actions">
             <button type="button" class="btn btn-primary" id="btn-enrich-start">Запустить обработку</button>
             <button type="button" class="btn btn-ghost" id="btn-enrich-stop" disabled>Остановить</button>
+            <button type="button" class="btn btn-primary" id="btn-enrich-resume" hidden>Продолжить</button>
             <a class="btn btn-primary" id="btn-enrich-download" href="#" hidden>Скачать Excel</a>
             <a class="btn btn-ghost" id="btn-enrich-csv" href="#" hidden>Скачать CSV</a>
           </div>
@@ -1648,7 +1660,8 @@
           <li>Нажмите <strong>«Запустить обработку»</strong>. Когда файл будет готов, прозвучит сигнал; вкладку не закрывайте.</li>
           <li>Скачайте Excel: листы «Контакты», «Компании», «Отброшенные». Или CSV с контактами.</li>
         </ol>
-        <p>Статусы почты: «verified» — сервер подтвердил ящик, «risky» — домен принимает почту, но ящик не подтверждён, «invalid» — адрес не работает. Класс «guessed» — адрес подобран по шаблону, его никто не присылал.</p>
+        <p>Обработка идёт на сервере: страницу можно обновить или закрыть и вернуться. Если сервер перезапустится, задача продолжится сама.</p>
+        <p>Статусы почты: «verified» — сервер подтвердил ящик, «mx_ok» — домен принимает почту, ящик не проверялся, «risky» — проверить ящик нельзя, «invalid» — адрес не работает. Класс «guessed» — адрес подобран по шаблону, его никто не присылал.</p>
 
         <h4>Куда смотреть при проблемах</h4>
         <ul>

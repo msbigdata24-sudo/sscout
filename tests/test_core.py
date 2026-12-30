@@ -18,7 +18,7 @@ from server.enricher.egrul import _checko_name, _norm_site, company_from_egrul_r
 from server.enricher.emails import classify_emails, clean_email  # noqa: E402
 from server.enricher.inn import inn_checksum_ok, normalize_inn, parse_inn_list  # noqa: E402
 from server.enricher.names import guess_locals, local_matches_person  # noqa: E402
-from server.enricher.output import build_csv, build_xlsx  # noqa: E402
+from server.enricher.output import write_csv, write_xlsx  # noqa: E402
 from server.enricher.sbis import Record, clean_phones, format_money, main_phone, parse_file, preview_file  # noqa: E402
 from server.enricher.website import extract_people  # noqa: E402
 
@@ -59,7 +59,9 @@ def test_phones_and_money():
 
 def test_guess_and_match():
     fio = "Яскин Сергей Александрович"
-    assert guess_locals(fio) == ["s.yaskin", "sergey.yaskin", "yaskin", "yaskin.s", "sergeyyaskin", "yaskin.sa"]
+    assert guess_locals(fio) == ["sergey.yaskin", "s.yaskin"]
+    # У компании свой шаблон — он идёт первым.
+    assert guess_locals(fio, ["lastfm"]) == ["yaskinsa", "sergey.yaskin"]
     assert local_matches_person("yaskinsa", fio)
     assert local_matches_person("s.yaskin", fio)
     assert not local_matches_person("elena.yaskina", fio)
@@ -112,7 +114,7 @@ def test_classify_reply():
     assert verify.classify_reply(451, "try later") == "risky"
 
 
-def test_pipeline_without_network(monkeypatch):
+def test_pipeline_without_network(monkeypatch, tmp_path):
     async def fake_verify(addresses, **_kwargs):
         return {a: ("verified" if a == "p.petrov@romashka.ru" else "risky", "") for a in addresses}
 
@@ -132,9 +134,12 @@ def test_pipeline_without_network(monkeypatch):
     # Сервер подтвердил один вариант — остальные догадки по директору убраны.
     assert [c["email"] for c in contacts if c["klass"] == "guessed"] == ["p.petrov@romashka.ru"]
     assert [r["email"] for r in rejected] == ["petr@mail.ru"]
-    book = load_workbook(io.BytesIO(build_xlsx([company], contacts, rejected)))
+    buf = io.BytesIO()
+    write_xlsx(buf, [company], contacts, rejected)
+    book = load_workbook(buf)
     assert book.sheetnames == ["Контакты", "Компании", "Отброшенные"]
-    assert build_csv(contacts).startswith("\ufeffИНН;".encode("utf-8"))
+    write_csv(tmp_path / "a.csv", contacts)
+    assert (tmp_path / "a.csv").read_bytes().startswith("\ufeffИНН;".encode("utf-8"))
 
 
 def test_revenue_filter():

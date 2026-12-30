@@ -1,12 +1,18 @@
-"""Конвейер по компании: файл → почта → сайт → валидация."""
+"""Конвейер по компании: файл → почта → сайт → валидация.
+
+Каждая готовая компания сразу пишется в базу. После перезапуска сервера задача
+продолжается с того, чего в базе ещё нет.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
+
+from loguru import logger
 
 from server.config import ENRICH_CONCURRENCY, ENRICH_DIR
 from server.db import db
@@ -15,13 +21,16 @@ from server.enricher.egrul import get_company
 from server.enricher.emails import Email, classify_emails, company_styles, mail_domain, pick_general
 from server.enricher.logutil import job_logger, setup_enrich_logger
 from server.enricher.names import guess_locals, local_matches_person, name_from_local
-from server.enricher.output import save_results
+from server.enricher.output import write_csv, write_xlsx
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
-from server.enricher.verify import smtp_port_open, verify_addresses
+from server.enricher.verify import HunterBudget, smtp_port_open, verify_addresses
 from server.enricher.website import SiteResult, find_people
 
+MAX_RESUMES = 3
+
+# Идущие задачи: True — работаем, False — попросили остановиться.
 _running: dict[str, bool] = {}
-_payload: dict[str, tuple[list[Record], "Options"]] = {}
+_tasks: set[asyncio.Task] = set()
 
 
 @dataclass
@@ -31,6 +40,8 @@ class Options:
     smtp: bool = True
     site_people: bool = True
     min_revenue_mln: float = 50.0
+    concurrency: int = ENRICH_CONCURRENCY
+    http_timeout: float = 10.0
 
 
 def filter_by_revenue(records: list[Record], min_mln: float) -> tuple[list[Record], int]:
@@ -45,7 +56,7 @@ def _digits_phone(raw: str) -> str:
 
 
 async def process_record(
-    record: Record, options: Options, *, smtp_ok: bool, log, stage
+    record: Record, options: Options, *, smtp_ok: bool, log, stage, hunter: HunterBudget | None = None
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     stage("file")
     notes = list(record.notes)
@@ -75,7 +86,7 @@ async def process_record(
 
     found = SiteResult()
     if options.site_people and crawl_domain:
-        found = await find_people(crawl_domain)
+        found = await find_people(crawl_domain, options.http_timeout)
         if found.note:
             notes.append(found.note)
     stage("site")
@@ -130,22 +141,43 @@ async def process_record(
         for fio, position, note in targets[:6]:
             for local in guess_locals(fio, styles):
                 address = f"{local}@{domain}"
+                # Уже найденный адрес догадкой не дублируем.
                 if address in contacts:
                     continue
                 add(address, klass="guessed", source="guessed", fio=fio, position=position, note=note)
                 guesses.setdefault(fio, []).append(address)
 
+    rejected = [
+        {"inn": record.inn, "company": title, "email": e.address, "klass": e.klass, "reason": e.note}
+        for e in emails
+        if e.klass in "CD"
+    ]
+
     to_check = [a for a, c in contacts.items() if c["klass"] in {"A", "guessed"}]
     if to_check:
-        statuses = await verify_addresses(to_check, inn=record.inn or record.key, use_smtp=options.smtp and smtp_ok)
+        statuses = await verify_addresses(
+            to_check,
+            inn=record.inn or record.key,
+            use_smtp=options.smtp and smtp_ok,
+            hunter=hunter if options.smtp else None,
+            # Платим только за догадки: адреса из выгрузки и с сайта кто-то уже записал.
+            hunter_for={a for a in to_check if contacts[a]["klass"] == "guessed"},
+        )
         for address, (status, why) in statuses.items():
+            if status == "blocked":
+                rejected.append(
+                    {"inn": record.inn, "company": title, "email": address, "klass": "guessed", "reason": why}
+                )
+                contacts.pop(address, None)
+                continue
             contacts[address]["status"] = status
             if why:
                 contacts[address]["note"] = "; ".join(p for p in (contacts[address]["note"], why) if p)
     # Подтвердился один вариант или сервер отверг адрес — лишние догадки не нужны.
     for addresses in guesses.values():
-        confirmed = [a for a in addresses if contacts[a]["status"] == "verified"]
-        for address in addresses:
+        alive = [a for a in addresses if a in contacts]
+        confirmed = [a for a in alive if contacts[a]["status"] == "verified"]
+        for address in alive:
             if (confirmed and address not in confirmed) or contacts[address]["status"] == "invalid":
                 contacts.pop(address, None)
     stage("check")
@@ -162,98 +194,134 @@ async def process_record(
         "general_email": pick_general(emails) or next((c["email"] for c in rows if c["klass"] == "B"), ""),
         "phone": company_phone,
         "personal_count": sum(1 for c in rows if c["klass"] == "A"),
+        "guessed_count": sum(1 for c in rows if c["klass"] == "guessed"),
         "verified_count": sum(1 for c in rows if c["status"] == "verified"),
         "note": "; ".join(notes),
     }
-    rejected = [
-        {"inn": record.inn, "company": title, "email": e.address, "klass": e.klass, "reason": e.note}
-        for e in emails
-        if e.klass in "CD"
-    ]
     log.info(
         "{} — {}: личных {}, подобрано {}, отброшено {}, людей с сайта {}",
-        record.key, title, company["personal_count"],
-        sum(1 for c in rows if c["klass"] == "guessed"), len(rejected), len(found.people),
+        record.key, title, company["personal_count"], company["guessed_count"], len(rejected), len(found.people),
     )
     return company, rows, rejected
 
 
-async def run_job(job_id: str) -> None:
-    payload = _payload.pop(job_id, None)
-    if not payload:
-        return
-    records, options = payload
-    log_path = setup_enrich_logger(job_id)
+def _write_files(job_id: str) -> str:
+    ENRICH_DIR.mkdir(parents=True, exist_ok=True)
+    path = ENRICH_DIR / f"{job_id}.xlsx"
+    write_xlsx(
+        path,
+        db.iter_enrich_rows(job_id, "company"),
+        db.iter_enrich_rows(job_id, "contacts"),
+        db.iter_enrich_rows(job_id, "rejected"),
+    )
+    write_csv(ENRICH_DIR / f"{job_id}.csv", db.iter_enrich_rows(job_id, "contacts"))
+    return str(path)
+
+
+async def _work(job_id: str) -> None:
+    job = db.get_enrich_job(job_id)
+    data = db.get_enrich_input(job_id)
+    if not job or not data:
+        raise RuntimeError("не сохранились входные данные задачи")
+    records = [Record(**item) for item in data["records"]]
+    options = Options(**data["options"])
     log = job_logger(job_id)
-    _running[job_id] = True
-    logs = [f"Старт: компаний — {len(records)}"]
-    stages = {"file": 0, "mail": 0, "site": 0, "check": 0}
-    results: dict[int, tuple[dict, list, list]] = {}
-    last_save = 0.0
 
-    def collect() -> tuple[list, list, list]:
-        ordered = [results[i] for i in sorted(results)]
-        return (
-            [r[0] for r in ordered],
-            [c for r in ordered for c in r[1]],
-            [x for r in ordered for x in r[2]],
-        )
+    finished = db.enrich_done_indexes(job_id)
+    total = len(records)
+    done = len(finished)
+    logs = job["logs"]
+    logs.append(f"Продолжаю: готово {done} из {total}" if done else f"Старт: компаний — {total}")
+    stages = {name: done for name in ("file", "mail", "site", "check")}
 
-    def save(force: bool = False, **extra) -> None:
-        nonlocal last_save
-        # Таблицы большие: пишем их в базу не чаще раза в 5 секунд.
-        if force or time.monotonic() - last_save > 5:
-            last_save = time.monotonic()
-            extra["companies"], extra["people"], extra["rejected"] = collect()
-        db.update_enrich_job(job_id, done=len(results), stages=stages, logs=logs[-80:], **extra)
+    saved_at = 0.0
+
+    def save(force: bool = True) -> None:
+        nonlocal saved_at
+        # Экран спрашивает раз в две секунды, чаще раза в секунду писать незачем.
+        if force or time.monotonic() - saved_at >= 1:
+            saved_at = time.monotonic()
+            db.update_enrich_job(job_id, done=done, stages=stages, logs=logs[-80:])
 
     def stage(name: str) -> None:
         stages[name] += 1
-        db.update_enrich_job(job_id, stages=stages)
+        save(force=False)
 
-    db.update_enrich_job(job_id, status="running", logs=logs, log_path=str(log_path), stages=stages)
-    try:
-        smtp_ok = False
-        if options.smtp:
-            smtp_ok = await asyncio.to_thread(smtp_port_open)
-            logs.append(
-                "Порт 25 открыт: проверяю сами ящики"
-                if smtp_ok
-                else "Порт 25 на этом сервере закрыт: проверяю только домены (MX)"
-            )
-        sem = asyncio.Semaphore(ENRICH_CONCURRENCY)
+    db.update_enrich_job(job_id, status="running")
+    save()
+    smtp_ok = False
+    hunter = None
+    if options.smtp:
+        smtp_ok = await asyncio.to_thread(smtp_port_open)
+        logs.append(
+            "Порт 25 открыт: проверяю сами ящики"
+            if smtp_ok
+            else "Порт 25 на этом сервере закрыт: ящики не проверяю, только домены (статус mx_ok)"
+        )
+        hunter = HunterBudget()
+        if hunter.left:
+            logs.append(f"Hunter подключён: проверит до {hunter.left} подобранных адресов")
+        else:
+            hunter = None
+    save()
 
-        async def one(index: int, record: Record) -> None:
-            async with sem:
-                if not _running.get(job_id):
-                    return
-                label = record.name or record.inn or record.key
-                logs.append(f"… · {label} · в работе (файл → почта → сайт → валидация)")
-                save()
-                try:
-                    results[index] = await process_record(record, options, smtp_ok=smtp_ok, log=log, stage=stage)
-                except Exception as exc:
-                    log.exception("{} — сбой: {}", record.key, exc)
-                    results[index] = ({"inn": record.inn, "name": label, "note": f"ошибка: {exc}"}, [], [])
-                company = results[index][0]
-                logs.append(
-                    f"{len(results)}/{len(records)} · {label} · личных почт {company.get('personal_count', 0)}"
+    sem = asyncio.Semaphore(options.concurrency)
+
+    async def one(index: int, record: Record) -> None:
+        nonlocal done
+        async with sem:
+            if not _running.get(job_id):
+                return
+            label = record.name or record.inn or record.key
+            try:
+                company, contacts, rejected = await process_record(
+                    record, options, smtp_ok=smtp_ok, log=log, stage=stage, hunter=hunter
                 )
-                save()
+            except Exception as exc:
+                log.exception("{} — пропущена из-за сбоя: {}", record.key, exc)
+                company, contacts, rejected = {"inn": record.inn, "name": label, "note": f"ошибка: {exc}"}, [], []
+            db.add_enrich_row(job_id, index, company, contacts, rejected)
+            done += 1
+            line = f"{done}/{total} · {label} · личных почт {company.get('personal_count', 0)}"
+            if company.get("note"):
+                line += f" · {company['note'][:80]}"
+            logs.append(line)
+            log.info(line)
+            save(force=False)
 
-        await asyncio.gather(*[one(i, r) for i, r in enumerate(records)])
-        companies, contacts, rejected = collect()
-        out_path = ENRICH_DIR / f"{job_id}.xlsx"
-        save_results(out_path, companies, contacts, rejected)
-        status = "done" if _running.get(job_id) else "stopped"
-        logs.append("Готово, файл можно скачать" if status == "done" else "Остановлено, в файле то, что успели")
-        save(force=True, status=status, output_path=str(out_path))
-        log.info("job {} {}", job_id, status)
+    await asyncio.gather(*[one(i, r) for i, r in enumerate(records) if i not in finished])
+
+    if hunter and hunter.used:
+        logs.append(f"Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
+    logs.append("Собираю файл…")
+    save()
+    out_path = await asyncio.to_thread(_write_files, job_id)
+    status = "done" if _running.get(job_id) else "stopped"
+    logs[-1] = "Готово, файл можно скачать" if status == "done" else "Остановлено, в файле то, что успели"
+    db.update_enrich_job(job_id, status=status, output_path=out_path, logs=logs[-80:])
+    log.info("задача {}: {}", job_id, status)
+
+
+async def run_job(job_id: str) -> None:
+    log_path, sink = setup_enrich_logger(job_id)
+    db.update_enrich_job(job_id, log_path=str(log_path))
+    try:
+        # Всё, что пишут в лог проверка почты и обход сайтов, попадает в файл этой задачи.
+        with logger.contextualize(job_id=job_id):
+            await _work(job_id)
     except Exception as exc:
-        log.exception("job {} failed: {}", job_id, exc)
-        db.update_enrich_job(job_id, status="error", error=str(exc), logs=logs[-80:])
+        job_logger(job_id).exception("задача {} упала: {}", job_id, exc)
+        db.update_enrich_job(job_id, status="error", error=str(exc))
     finally:
         _running.pop(job_id, None)
+        logger.remove(sink)
+
+
+def _launch(job_id: str) -> None:
+    _running[job_id] = True
+    task = asyncio.create_task(run_job(job_id))
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
 def start_job(records: list[Record], *, options: Options, warnings: list[str] | None = None) -> dict[str, Any]:
@@ -264,11 +332,36 @@ def start_job(records: list[Record], *, options: Options, warnings: list[str] | 
     if not records:
         raise ValueError(warnings[-1] if warnings else "Нет компаний для обработки")
     job_id = uuid.uuid4().hex[:12]
-    db.create_enrich_job(job_id, inns=[r.inn or r.key for r in records], warnings=warnings)
-    _payload[job_id] = (records, options)
-    asyncio.create_task(run_job(job_id))
+    db.create_enrich_job(
+        job_id,
+        inns=[r.inn or r.key for r in records],
+        warnings=warnings,
+        input_data={"records": [asdict(r) for r in records], "options": asdict(options)},
+    )
+    _launch(job_id)
     return {"job_id": job_id, "total": len(records), "warnings": warnings}
 
 
+def resume_job(job_id: str) -> None:
+    """Продолжить остановленную или упавшую задачу с непройденных компаний."""
+    if job_id in _running:
+        raise ValueError("Задача уже идёт")
+    if not db.get_enrich_input(job_id):
+        raise ValueError("Эту задачу продолжить нельзя, загрузите файл заново")
+    db.update_enrich_job(job_id, status="pending", error="")
+    _launch(job_id)
+
+
+def resume_interrupted() -> None:
+    """При старте сервера: то, что прервал перезапуск, продолжается само."""
+    for job_id, resumes in db.unfinished_enrich_jobs():
+        if resumes >= MAX_RESUMES or not db.get_enrich_input(job_id):
+            db.update_enrich_job(job_id, status="error", error="Сервер перезапустился во время обработки")
+            continue
+        db.set_enrich_resumes(job_id, resumes + 1)
+        _launch(job_id)
+
+
 def stop_job(job_id: str) -> None:
-    _running[job_id] = False
+    if job_id in _running:
+        _running[job_id] = False

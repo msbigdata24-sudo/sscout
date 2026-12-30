@@ -42,6 +42,7 @@ from server.pipeline import (
     stop_pipeline,
 )
 from server.enricher.api import router as enrich_router
+from server.enricher.jobs import resume_interrupted
 
 app = FastAPI(title="Сигнал-Скаут API", version="1.1")
 
@@ -55,8 +56,8 @@ app.include_router(enrich_router)
 
 
 @app.on_event("startup")
-def _enrich_startup() -> None:
-    db.fail_interrupted_enrich_jobs()
+async def _enrich_startup() -> None:
+    resume_interrupted()
 
 
 class AdminLoginModel(BaseModel):

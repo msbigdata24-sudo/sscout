@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-29-enrich-sound";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-1000";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2473,7 +2473,8 @@
     phones: "Телефоны",
     revenue: "Выручка",
   };
-  const ENRICH_STATUS = { verified: "подтверждён", risky: "под вопросом", unknown: "нет ответа", invalid: "не работает" };
+  const ENRICH_STATUS = { verified: "подтверждён", mx_ok: "домен принимает", risky: "под вопросом", unknown: "нет ответа", invalid: "не работает" };
+  const ENRICH_JOB_KEY = "sscout.enrichJob";
   const ENRICH_CLASS = { A: "личный", guessed: "подобран" };
 
   function enrichEscape(value) {
@@ -2535,7 +2536,7 @@
       if (status === "done") label.textContent = `Готово: ${done} из ${total}`;
       else if (status === "error") label.textContent = "Ошибка обработки";
       else if (status === "stopped") label.textContent = `Остановлено: ${done} из ${total}`;
-      else label.textContent = `Готово компаний: ${done} из ${total}`;
+      else label.textContent = `Обработано ${done} из ${total}`;
     }
   }
 
@@ -2567,7 +2568,7 @@
     }
     wrap.hidden = false;
     if (summary && counts) {
-      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Отброшенных: ${counts.rejected}. На экране начало списка, всё целиком — в файле.`;
+      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Домен принимает: ${counts.mx_ok}. Отброшенных: ${counts.rejected}. На экране начало списка, всё целиком — в файле.`;
     }
     const cell = (value) => `<td>${enrichEscape(value || "—")}</td>`;
     const manager = (note) => String(note || "").split("; ").find((part) => part.startsWith("УК:")) || "";
@@ -2582,6 +2583,8 @@
     const stop = $("#btn-enrich-stop");
     if (start) start.disabled = running;
     if (stop) stop.disabled = !running;
+    const resume = $("#btn-enrich-resume");
+    if (resume) resume.hidden = !data?.can_resume;
     [["#btn-enrich-download", data?.download], ["#btn-enrich-csv", data?.download_csv]].forEach(([selector, url]) => {
       const link = $(selector);
       if (!link) return;
@@ -2620,9 +2623,12 @@
     const res = await fetch(`${API_BASE}/api/enrich/status/${enrichJobId}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      // Пока сервер перезапускается, просто спрашиваем снова.
+      if (res.status !== 404) return;
       finishEnrichPolling();
       setEnrichButtons(false, null);
-      toast(data.detail || "Не удалось получить статус");
+      localStorage.removeItem(ENRICH_JOB_KEY);
+      enrichJobId = null;
       return;
     }
     setEnrichProgress(data.done || 0, data.total || 0, data.status);
@@ -2641,6 +2647,42 @@
     }
   }
 
+  async function watchEnrichJob(jobId) {
+    enrichJobId = jobId;
+    localStorage.setItem(ENRICH_JOB_KEY, jobId);
+    finishEnrichPolling();
+    enrichPollTimer = setInterval(() => pollEnrichJob().catch(() => {}), 2000);
+    await pollEnrichJob();
+  }
+
+  async function resumeEnrich() {
+    if (!enrichJobId) return;
+    unlockEnrichSound();
+    const res = await fetch(`${API_BASE}/api/enrich/resume/${enrichJobId}`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      toast(data.detail || "Не удалось продолжить");
+      return;
+    }
+    await watchEnrichJob(enrichJobId);
+  }
+
+  // Открыли страницу заново — показываем последнюю задачу. Без сигнала, если она уже закончилась.
+  async function restoreEnrichJob() {
+    const jobId = localStorage.getItem(ENRICH_JOB_KEY);
+    if (!jobId) return;
+    enrichJobId = jobId;
+    const res = await fetch(`${API_BASE}/api/enrich/status/${jobId}`);
+    if (res.status === 404) {
+      localStorage.removeItem(ENRICH_JOB_KEY);
+      enrichJobId = null;
+      return;
+    }
+    const data = await res.json();
+    if (data.status === "running" || data.status === "pending") await watchEnrichJob(jobId);
+    else await pollEnrichJob();
+  }
+
   async function startEnrich() {
     const file = $("#enrich-file")?.files?.[0];
     const text = ($("#enrich-inns")?.value || "").trim();
@@ -2657,6 +2699,9 @@
     } else {
       body.append("inns", text);
     }
+    body.append("max_companies", String(Number($("#enrich-max")?.value || 1000)));
+    body.append("concurrency", String(Number($("#enrich-parallel")?.value || 10)));
+    body.append("http_timeout", String(Number($("#enrich-timeout")?.value || 10)));
     [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"]]
       .forEach(([name, selector]) => body.append(name, $(selector)?.checked ? "true" : "false"));
     body.append("min_revenue", String(Number($("#enrich-revenue")?.value || 0)));
@@ -2673,11 +2718,8 @@
         toast(typeof data.detail === "string" ? data.detail : "Не удалось запустить обработку");
         return;
       }
-      enrichJobId = data.job_id;
       if ((data.warnings || []).length) toast(data.warnings[data.warnings.length - 1]);
-      finishEnrichPolling();
-      enrichPollTimer = setInterval(() => pollEnrichJob().catch(() => {}), 2500);
-      await pollEnrichJob();
+      await watchEnrichJob(data.job_id);
     } catch (_) {
       setEnrichButtons(false, null);
       toast("Сервер не ответил");
@@ -2693,6 +2735,8 @@
   function bindEnrichUi() {
     $("#btn-enrich-start")?.addEventListener("click", () => startEnrich());
     $("#btn-enrich-stop")?.addEventListener("click", () => stopEnrich());
+    $("#btn-enrich-resume")?.addEventListener("click", () => resumeEnrich());
+    restoreEnrichJob().catch(() => {});
     $("#enrich-file")?.addEventListener("change", () => previewEnrichFile());
   }
 

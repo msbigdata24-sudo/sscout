@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from itertools import islice
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import FileResponse
 
-from server.config import ENRICH_MAX_INNS
+from server.config import ENRICH_CONCURRENCY, ENRICH_DIR, ENRICH_MAX_INNS, HUNTER_API_KEY, HUNTER_LIMIT
 from server.db import db
 from server.enricher.inn import parse_inn_list
-from server.enricher.jobs import Options, start_job, stop_job
-from server.enricher.output import build_csv
+from server.enricher.jobs import Options, resume_job, start_job, stop_job
 from server.enricher.sbis import UI_FIELDS, Record, parse_file, preview_file
 
 router = APIRouter(prefix="/api/enrich", tags=["enrich"])
@@ -57,15 +56,19 @@ async def enrich_start(
     smtp: bool = Form(default=True),
     site_people: bool = Form(default=True),
     min_revenue: float = Form(default=50.0),
+    max_companies: int = Form(default=1000),
+    concurrency: int = Form(default=ENRICH_CONCURRENCY),
+    http_timeout: float = Form(default=10.0),
 ):
+    limit = max(1, min(ENRICH_MAX_INNS, max_companies))
     records: list[Record] = []
     warnings: list[str] = []
     if file is not None and file.filename:
         records, warnings = parse_file(
-            await _read_upload(file), file.filename, limit=ENRICH_MAX_INNS, overrides=_overrides(mapping)
+            await _read_upload(file), file.filename, limit=limit, overrides=_overrides(mapping)
         )
     elif inns.strip():
-        found, warnings = parse_inn_list(inns, limit=ENRICH_MAX_INNS)
+        found, warnings = parse_inn_list(inns, limit=limit)
         records = [Record(key=inn, inn=inn) for inn in found]
     if not records:
         raise HTTPException(400, warnings[0] if warnings else "Загрузите файл из СБИС или вставьте ИНН")
@@ -75,6 +78,8 @@ async def enrich_start(
         smtp=smtp,
         site_people=site_people,
         min_revenue_mln=max(0.0, min_revenue),
+        concurrency=max(1, min(20, concurrency)),
+        http_timeout=max(3.0, min(30.0, http_timeout)),
     )
     try:
         return start_job(records, options=options, warnings=warnings)
@@ -89,38 +94,42 @@ def _job(job_id: str) -> dict:
     return job
 
 
+@router.get("/settings")
+def enrich_settings():
+    return {
+        "max_companies": ENRICH_MAX_INNS,
+        "concurrency": ENRICH_CONCURRENCY,
+        "hunter": bool(HUNTER_API_KEY),
+        "hunter_limit": HUNTER_LIMIT,
+    }
+
+
 @router.get("/status/{job_id}")
 def enrich_status(job_id: str):
     job = _job(job_id)
-    total = max(1, int(job.get("total") or 0))
-    done = int(job.get("done") or 0)
-    status = job.get("status") or "pending"
+    total = job["total"]
+    done = job["done"]
+    status = job["status"] or "pending"
     ready = status in {"done", "stopped"} and bool(job.get("output_path"))
-    contacts = job.get("people") or []
-    companies = job.get("companies") or []
+    # На экран — только начало таблиц, полные данные в файле.
+    companies = list(islice(db.iter_enrich_rows(job_id, "company"), 100))
+    contacts = list(islice((c for c in db.iter_enrich_rows(job_id, "contacts") if c.get("klass") != "B"), 200))
     return {
         "id": job_id,
         "status": status,
         "done": done,
-        "total": job.get("total") or 0,
-        "progress": 100 if status == "done" else min(99, int(100 * done / total)),
-        "stages": job.get("stages") or {},
-        "warnings": job.get("warnings") or [],
-        "logs": job.get("logs") or [],
-        # На экран — только начало таблиц, полные данные в файле.
-        "companies": companies[:100],
-        "contacts": [c for c in contacts if c.get("klass") != "B"][:200],
-        "counts": {
-            "personal": sum(1 for c in contacts if c.get("klass") == "A"),
-            "guessed": sum(1 for c in contacts if c.get("klass") == "guessed"),
-            "general": sum(1 for c in contacts if c.get("klass") == "B"),
-            "verified": sum(1 for c in contacts if c.get("status") == "verified"),
-            "rejected": len(job.get("rejected") or []),
-        },
-        "error": job.get("error"),
+        "total": total,
+        "progress": 100 if status == "done" else min(99, int(100 * done / max(1, total))),
+        "stages": job["stages"],
+        "warnings": job["warnings"],
+        "logs": job["logs"],
+        "companies": companies,
+        "contacts": contacts,
+        "counts": db.enrich_counts(job_id),
+        "error": job["error"],
         "download": f"/api/enrich/{job_id}.xlsx" if ready else "",
         "download_csv": f"/api/enrich/{job_id}.csv" if ready else "",
-        "max_rows": ENRICH_MAX_INNS,
+        "can_resume": status in {"stopped", "error"} and done < total,
     }
 
 
@@ -131,26 +140,29 @@ def enrich_stop(job_id: str):
     return {"ok": True, "job_id": job_id}
 
 
-def _attachment(data: bytes, media_type: str, filename: str) -> Response:
-    return Response(
-        content=data,
-        media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+@router.post("/resume/{job_id}")
+async def enrich_resume(job_id: str):
+    _job(job_id)
+    try:
+        resume_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "job_id": job_id}
+
+
+def _result_file(job_id: str, suffix: str, media_type: str) -> FileResponse:
+    job = _job(job_id)
+    path = ENRICH_DIR / f"{job_id}{suffix}"
+    if job["status"] not in {"done", "stopped"} or not path.is_file():
+        raise HTTPException(404, "Файл результата ещё не готов")
+    return FileResponse(path, media_type=media_type, filename=f"enrich-{job_id}{suffix}")
 
 
 @router.get("/{job_id}.xlsx")
 def enrich_xlsx(job_id: str):
-    job = _job(job_id)
-    path = Path(job.get("output_path") or "")
-    if not path.is_file():
-        raise HTTPException(404, "Файл результата ещё не готов")
-    return _attachment(path.read_bytes(), XLSX_TYPE, f"enrich-{job_id}.xlsx")
+    return _result_file(job_id, ".xlsx", XLSX_TYPE)
 
 
 @router.get("/{job_id}.csv")
 def enrich_csv(job_id: str):
-    job = _job(job_id)
-    if job.get("status") not in {"done", "stopped"}:
-        raise HTTPException(400, "Файл ещё не готов")
-    return _attachment(build_csv(job.get("people") or []), "text/csv; charset=utf-8", f"enrich-{job_id}.csv")
+    return _result_file(job_id, ".csv", "text/csv; charset=utf-8")

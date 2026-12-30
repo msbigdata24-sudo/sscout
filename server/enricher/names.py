@@ -174,8 +174,8 @@ def name_from_local(local: str) -> str:
     return ""
 
 
-def guess_locals(fio: str, styles: list[str] | None = None, limit: int = 6) -> list[str]:
-    """Варианты локальной части. styles — как эта компания обычно строит адреса."""
+def guess_locals(fio: str, styles: list[str] | None = None, limit: int = 2) -> list[str]:
+    """Самые вероятные локальные части: сначала шаблон компании, потом first.last и f.last."""
     last, first, patr = split_fio(fio)
     surname = (translit_variants(last.replace("-", "")) or [""])[0]
     given = (translit_variants(first) or [""])[0]
@@ -196,7 +196,7 @@ def guess_locals(fio: str, styles: list[str] | None = None, limit: int = 6) -> l
         "lastfm": f"{surname}{fi}{pi}" if fi else "",
     }
     order = [s for s in (styles or []) if s in by_style]
-    order += [s for s in ("f.last", "first.last", "last", "last.f", "firstlast", "last.fp") if s not in order]
+    order += [s for s in ("first.last", "f.last", "last", "last.f", "firstlast", "last.fp") if s not in order]
     out: list[str] = []
     for style in order:
         value = by_style[style]

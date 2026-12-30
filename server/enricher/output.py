@@ -1,13 +1,17 @@
-"""Выгрузка: «Контакты», «Компании», «Отброшенные» в xlsx и контакты в csv."""
+"""Выгрузка: «Контакты», «Компании», «Отброшенные» в xlsx и контакты в csv.
+
+Строки принимаются по одной и сразу уходят в файл, чтобы тысяча компаний не лежала в памяти.
+"""
 
 from __future__ import annotations
 
 import csv
 import io
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
@@ -20,12 +24,15 @@ COMPANY_COLUMNS = (
     ("inn", "ИНН", 13), ("name", "Название", 42), ("site", "Сайт", 24), ("revenue_mln", "Выручка, млн", 14),
     ("staff", "Сотрудники", 12), ("director", "Директор", 34), ("general_email", "Общий email", 32),
     ("phone", "Основной телефон", 20), ("personal_count", "Личных корп. почт", 18),
-    ("verified_count", "Верифицированных", 18), ("revenue_text", "Выручка", 16), ("note", "Примечание", 52),
+    ("guessed_count", "Подобранных почт", 17), ("verified_count", "Верифицированных", 18),
+    ("revenue_text", "Выручка", 16), ("note", "Примечание", 52),
 )
 REJECTED_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("email", "Email", 40), ("klass", "Класс", 9),
     ("reason", "Почему не взят", 52),
 )
+
+Rows = Iterable[dict[str, Any]]
 
 
 def _value(row: dict[str, Any], key: str) -> Any:
@@ -38,43 +45,44 @@ def _value(row: dict[str, Any], key: str) -> Any:
     return value
 
 
-def _fill(sheet, columns, rows: list[dict[str, Any]]) -> None:
-    sheet.append([title for _key, title, _width in columns])
-    for row in rows:
-        sheet.append([_value(row, key) for key, _title, _width in columns])
-    for index, (key, _title, width) in enumerate(columns, start=1):
-        letter = get_column_letter(index)
-        sheet.column_dimensions[letter].width = width
-        sheet.cell(1, index).font = Font(bold=True)
-        if key in {"inn", "phone"}:
-            for cell in sheet[letter][1:]:
-                cell.number_format = "@"
+def _write_sheet(wb: Workbook, title: str, columns, rows: Rows) -> None:
+    sheet = wb.create_sheet(title)
+    # Ширины и закрепление задаются до первой строки: потом файл уже пишется.
+    for index, (_key, _title, width) in enumerate(columns, start=1):
+        sheet.column_dimensions[get_column_letter(index)].width = width
     sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = sheet.dimensions
+    header = []
+    for _key, name, _width in columns:
+        cell = WriteOnlyCell(sheet, value=name)
+        cell.font = Font(bold=True)
+        header.append(cell)
+    sheet.append(header)
+    count = 1
+    for row in rows:
+        line = []
+        for key, _name, _width in columns:
+            value = _value(row, key)
+            if key in {"inn", "phone"}:
+                value = WriteOnlyCell(sheet, value=value)
+                value.number_format = "@"
+            line.append(value)
+        sheet.append(line)
+        count += 1
+    sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{count}"
 
 
-def build_xlsx(companies: list[dict], contacts: list[dict], rejected: list[dict]) -> bytes:
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Контакты"
-    _fill(ws, CONTACT_COLUMNS, contacts)
-    _fill(wb.create_sheet("Компании"), COMPANY_COLUMNS, companies)
-    _fill(wb.create_sheet("Отброшенные"), REJECTED_COLUMNS, rejected)
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
+def write_xlsx(target: Path | io.BytesIO, companies: Rows, contacts: Rows, rejected: Rows) -> None:
+    wb = Workbook(write_only=True)
+    _write_sheet(wb, "Контакты", CONTACT_COLUMNS, contacts)
+    _write_sheet(wb, "Компании", COMPANY_COLUMNS, companies)
+    _write_sheet(wb, "Отброшенные", REJECTED_COLUMNS, rejected)
+    wb.save(target)
 
 
-def build_csv(contacts: list[dict]) -> bytes:
+def write_csv(path: Path, contacts: Rows) -> None:
     """Разделитель «;» и метка UTF-8, чтобы русский Excel открыл без настройки."""
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow([title for _key, title, _width in CONTACT_COLUMNS])
-    for row in contacts:
-        writer.writerow([_value(row, key) for key, _title, _width in CONTACT_COLUMNS])
-    return buf.getvalue().encode("utf-8-sig")
-
-
-def save_results(path: Path, companies: list[dict], contacts: list[dict], rejected: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(build_xlsx(companies, contacts, rejected))
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, delimiter=";")
+        writer.writerow([title for _key, title, _width in CONTACT_COLUMNS])
+        for row in contacts:
+            writer.writerow([_value(row, key) for key, _title, _width in CONTACT_COLUMNS])

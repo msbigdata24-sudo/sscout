@@ -13,13 +13,14 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 from server.config import ZENROWS_API_KEY
 from server.db import db
 from server.enricher.emails import clean_email
+from server.enricher.net import fetch, gate
 from server.fetcher import _headers, _via_zenrows
 
 PAGE_PATHS = ("/contacts", "/kontakty", "/team", "/rukovodstvo", "/management", "/about", "/o-kompanii")
 _LINK_WORDS = ("контакт", "руководств", "команда", "менеджмент", "о компании", "contact", "management", "team")
 MAX_PAGES = 7
 MAX_PROXY_PAGES = 3
-PAGE_TIMEOUT = 12
+PAGE_TIMEOUT = 10
 SITE_BUDGET = 60
 CACHE_DAYS = 14
 
@@ -138,11 +139,7 @@ def _looks_blocked(status: int, html: str) -> bool:
 
 
 async def _direct(client: httpx.AsyncClient, url: str) -> tuple[int, str, str]:
-    try:
-        resp = await client.get(url, headers=_headers(url))
-        return resp.status_code, resp.text or "", str(resp.url)
-    except Exception:
-        return 0, "", url
+    return await fetch(client, url, _headers(url))
 
 
 def _extra_links(html: str, base: str) -> list[str]:
@@ -159,8 +156,8 @@ def _extra_links(html: str, base: str) -> list[str]:
     return out[:4]
 
 
-async def _crawl(domain: str, result: SiteResult) -> None:
-    timeout = httpx.Timeout(PAGE_TIMEOUT, connect=8)
+async def _crawl(domain: str, result: SiteResult, page_timeout: float) -> None:
+    timeout = httpx.Timeout(page_timeout, connect=min(8.0, page_timeout))
     people: dict[str, SitePerson] = {}
 
     def take(html: str) -> None:
@@ -185,6 +182,9 @@ async def _crawl(domain: str, result: SiteResult) -> None:
         elif not status:
             result.note = "сайт не открылся"
             return
+        elif status >= 500 and not blocked:
+            result.note = "сайт отдаёт ошибки"
+            return
         elif blocked:
             result.note = "сайт закрыт для робота, ключа ZenRows нет"
             return
@@ -206,20 +206,22 @@ async def _crawl(domain: str, result: SiteResult) -> None:
         for url in urls:
             if result.pages_ok >= MAX_PAGES:
                 break
-            await asyncio.sleep(0.5)
+            if gate.is_closed(urlparse(url).netloc):
+                result.note = "сайт отдаёт ошибки"
+                break
             code, page, _final = await _direct(client, url)
             if page and code < 400:
                 take(page)
 
 
-async def find_people(domain: str) -> SiteResult:
+async def find_people(domain: str, page_timeout: float = PAGE_TIMEOUT) -> SiteResult:
     cached = db.cache_get("site", domain, CACHE_DAYS)
     if cached:
         cached["people"] = [SitePerson(**p) for p in cached["people"]]
         return SiteResult(**cached)
     result = SiteResult()
     try:
-        await asyncio.wait_for(_crawl(domain, result), SITE_BUDGET)
+        await asyncio.wait_for(_crawl(domain, result, page_timeout), SITE_BUDGET)
     except (asyncio.TimeoutError, TimeoutError):
         result.note = "сайт отвечает слишком долго"
     except Exception as exc:

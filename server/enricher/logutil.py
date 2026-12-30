@@ -11,7 +11,7 @@ LOG_DIR = ROOT / "logs"
 _configured = False
 
 
-def setup_enrich_logger(job_id: str) -> Path:
+def setup_enrich_logger(job_id: str) -> tuple[Path, int]:
     global _configured
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     msk = timezone(timedelta(hours=3))
@@ -20,13 +20,14 @@ def setup_enrich_logger(job_id: str) -> Path:
     if not _configured:
         logger.remove()
         _configured = True
-    logger.add(
+    sink = logger.add(
         path,
+        level="INFO",
         encoding="utf-8",
         enqueue=False,
         filter=lambda record: record["extra"].get("job_id") == job_id,
     )
-    return path
+    return path, sink
 
 
 def job_logger(job_id: str):

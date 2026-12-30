@@ -1,7 +1,15 @@
 """Проверка адреса без отправки письма: есть ли MX и принимает ли сервер получателя.
 
 SMTP идёт через порт 25. Render закрывает его на всех тарифах, поэтому сначала
-проверяем, открыт ли порт, и без него ограничиваемся MX.
+проверяем, открыт ли порт, и без него ограничиваемся MX. Если в .env есть ключ
+Hunter, подобранные адреса дополнительно проверяются через его API (платно).
+
+Статусы:
+    verified  сервер подтвердил ящик
+    mx_ok     домен принимает почту, сам ящик не проверялся
+    risky     сервер ответил, но подтвердить ящик нельзя
+    unknown   не ответил DNS
+    invalid   нет почтового сервера или такого ящика
 """
 
 from __future__ import annotations
@@ -11,14 +19,25 @@ import random
 import smtplib
 import socket
 import string
+import time
 
 import dns.exception
 import dns.resolver
+import httpx
+from loguru import logger
 
+from server.config import HUNTER_API_KEY, HUNTER_LIMIT
 from server.db import db
 
 SMTP_TIMEOUT = 5
-CACHE_DAYS = 30
+MX_CACHE_DAYS = 1
+SMTP_CACHE_DAYS = 7
+MX_MEMORY_SECONDS = 3600
+MX_HOSTS_TRIED = 2
+HUNTER_URL = "https://api.hunter.io/v2/email-verifier"
+DOH_URL = "https://dns.google/resolve"
+# У Hunter предел 10 запросов в секунду и 300 в минуту.
+HUNTER_INTERVAL = 0.25
 _PROBE_HOSTS = ("mxs.mail.ru", "mx.yandex.ru")
 _NO_USER_MARKS = (
     "5.1.1", "5.1.10", "user unknown", "unknown user", "no such", "does not exist", "not found",
@@ -26,7 +45,32 @@ _NO_USER_MARKS = (
 )
 _POLICY_MARKS = ("5.7.", "spam", "blocked", "blacklist", "policy", "denied", "reputation", "relay")
 
+NOTE_MX_ONLY = "проверен только домен (MX), ящик не проверялся"
+NOTE_CATCH_ALL = "домен принимает любые адреса, проверить ящик нельзя"
+
 _domain_locks: dict[str, asyncio.Lock] = {}
+_mx_memory: dict[str, tuple[float, str, list[str]]] = {}
+_hunter_next = 0.0
+_plain_dns_off_until = 0.0
+
+Verdict = tuple[str, str]
+
+
+class HunterBudget:
+    """Сколько платных проверок ещё можно потратить за один запуск."""
+
+    def __init__(self, limit: int = HUNTER_LIMIT, key: str = HUNTER_API_KEY) -> None:
+        self.key = key
+        self.left = limit if key else 0
+        self.used = 0
+        self.stopped = ""
+
+    def take(self) -> bool:
+        if self.stopped or self.left <= 0:
+            return False
+        self.left -= 1
+        self.used += 1
+        return True
 
 
 def smtp_port_open() -> bool:
@@ -39,23 +83,57 @@ def smtp_port_open() -> bool:
     return False
 
 
-def lookup_mx(domain: str) -> tuple[str, list[str]]:
-    """('ok', серверы) | ('none', []) | ('timeout', [])."""
-    cached = db.cache_get("mx", domain, CACHE_DAYS)
-    if cached:
-        return cached["state"], cached["hosts"]
+def _mx_plain(domain: str) -> tuple[str, list[str]]:
     resolver = dns.resolver.Resolver()
     resolver.lifetime = SMTP_TIMEOUT
     try:
         answers = resolver.resolve(domain, "MX")
-        hosts = [str(r.exchange).rstrip(".") for r in sorted(answers, key=lambda r: r.preference)]
-        state = "ok" if any(hosts) else "none"
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
-        state, hosts = "none", []
+        return "none", []
     except (dns.exception.DNSException, OSError):
         return "timeout", []
+    hosts = [str(r.exchange).rstrip(".") for r in sorted(answers, key=lambda r: r.preference)]
     hosts = [h for h in hosts if h]
-    db.cache_set("mx", domain, {"state": state, "hosts": hosts})
+    return ("ok" if hosts else "none"), hosts
+
+
+def _mx_https(domain: str) -> tuple[str, list[str]]:
+    """Запасной путь, когда обычный DNS молчит: VPN и некоторые сети режут MX-запросы."""
+    try:
+        data = httpx.get(DOH_URL, params={"name": domain, "type": "MX"}, timeout=SMTP_TIMEOUT).json()
+        status = data.get("Status")
+        records = [r["data"].split() for r in data.get("Answer") or [] if r.get("type") == 15]
+        hosts = [host.rstrip(".") for _pref, host in sorted(records, key=lambda r: int(r[0]))]
+    except (httpx.HTTPError, ValueError, KeyError):
+        return "timeout", []
+    if status not in (0, 3):
+        return "timeout", []
+    hosts = [h for h in hosts if h]
+    return ("ok" if hosts else "none"), hosts
+
+
+def lookup_mx(domain: str) -> tuple[str, list[str]]:
+    """('ok', серверы) | ('none', []) | ('timeout', []). Один DNS-запрос на домен в сутки."""
+    global _plain_dns_off_until
+    hit = _mx_memory.get(domain)
+    if hit and hit[0] > time.monotonic():
+        return hit[1], hit[2]
+    cached = db.cache_get("mx", domain, MX_CACHE_DAYS)
+    if cached:
+        state, hosts = cached["state"], cached["hosts"]
+    else:
+        plain = time.monotonic() >= _plain_dns_off_until
+        state, hosts = _mx_plain(domain) if plain else ("timeout", [])
+        if state == "timeout":
+            state, hosts = _mx_https(domain)
+            # Обычный DNS молчит, а запасной отвечает — не ждём его на каждом домене.
+            if plain and state != "timeout":
+                _plain_dns_off_until = time.monotonic() + 600
+                logger.warning("Обычный DNS не отвечает на MX, спрашиваю через HTTPS")
+        if state == "timeout":
+            return state, hosts
+        db.cache_set("mx", domain, {"state": state, "hosts": hosts})
+    _mx_memory[domain] = (time.monotonic() + MX_MEMORY_SECONDS, state, hosts)
     return state, hosts
 
 
@@ -69,23 +147,27 @@ def classify_reply(code: int, message: str) -> str:
     return "risky"
 
 
-def _smtp_session(host: str, domain: str, addresses: list[str]) -> dict[str, tuple[str, str]]:
-    out: dict[str, tuple[str, str]] = {}
+def _smtp_session(host: str, domain: str, addresses: list[str]) -> dict[str, Verdict] | None:
+    """None — с сервером не удалось даже поздороваться, стоит попробовать следующий."""
+    out: dict[str, Verdict] = {}
+    greeted = False
     try:
         with smtplib.SMTP(timeout=SMTP_TIMEOUT) as smtp:
             smtp.connect(host, 25)
             smtp.ehlo_or_helo_if_needed()
+            greeted = True
 
             def reset() -> bool:
                 smtp.rset()
                 return smtp.mail("")[0] == 250
 
             if not reset():
-                return {a: ("risky", "сервер не разрешил проверку") for a in addresses}
+                return {a: ("mx_ok", "сервер не разрешил проверку ящика") for a in addresses}
             fake = "".join(random.choices(string.ascii_lowercase, k=14))
-            code, message = smtp.rcpt(f"{fake}@{domain}")
+            code, _message = smtp.rcpt(f"{fake}@{domain}")
             if code in (250, 251):
-                return {a: ("risky", "домен принимает любые адреса, проверить ящик нельзя") for a in addresses}
+                db.cache_set("catchall", domain, {"catch_all": True})
+                return {a: ("risky", NOTE_CATCH_ALL) for a in addresses}
             for i, address in enumerate(addresses):
                 if i and i % 15 == 0 and not reset():
                     break
@@ -93,47 +175,108 @@ def _smtp_session(host: str, domain: str, addresses: list[str]) -> dict[str, tup
                 status = classify_reply(code, message.decode("utf-8", "replace"))
                 note = {"verified": "", "invalid": "сервер: такого ящика нет"}.get(status, f"сервер ответил {code}")
                 out[address] = (status, note)
-    except (socket.timeout, TimeoutError):
-        for address in addresses:
-            out.setdefault(address, ("unknown", "почтовый сервер не ответил за 5 секунд"))
     except (smtplib.SMTPException, OSError):
-        pass
+        if not greeted:
+            return None
     for address in addresses:
-        out.setdefault(address, ("risky", "MX есть, SMTP не ответил"))
+        out.setdefault(address, ("mx_ok", "почтовый сервер не ответил, ящик не проверялся"))
     return out
 
 
-def _verify_domain_sync(domain: str, addresses: list[str], use_smtp: bool) -> dict[str, tuple[str, str]]:
+def _verify_domain_sync(domain: str, addresses: list[str], use_smtp: bool) -> dict[str, Verdict]:
     state, hosts = lookup_mx(domain)
     if state == "none":
         return {a: ("invalid", "у домена нет почтового сервера (MX)") for a in addresses}
     if state == "timeout":
         return {a: ("unknown", "DNS не ответил") for a in addresses}
     if not use_smtp:
-        return {a: ("risky", "проверен только домен (MX), ящик не проверялся") for a in addresses}
-    return _smtp_session(hosts[0], domain, addresses)
+        return {a: ("mx_ok", NOTE_MX_ONLY) for a in addresses}
+    if db.cache_get("catchall", domain, SMTP_CACHE_DAYS):
+        return {a: ("risky", NOTE_CATCH_ALL) for a in addresses}
+    for host in hosts[:MX_HOSTS_TRIED]:
+        got = _smtp_session(host, domain, addresses)
+        if got is not None:
+            return got
+    return {a: ("mx_ok", "почтовый сервер не ответил, ящик не проверялся") for a in addresses}
 
 
-async def verify_addresses(addresses: list[str], *, inn: str = "", use_smtp: bool = True) -> dict[str, tuple[str, str]]:
+async def _hunter_one(client: httpx.AsyncClient, address: str, budget: HunterBudget) -> Verdict | None:
+    """None — ответа нет, оставляем то, что было."""
+    global _hunter_next
+    for attempt in range(3):
+        now = time.monotonic()
+        slot = max(now, _hunter_next)
+        _hunter_next = slot + HUNTER_INTERVAL
+        await asyncio.sleep(slot - now)
+        try:
+            resp = await client.get(HUNTER_URL, params={"email": address}, headers={"X-API-KEY": budget.key})
+        except httpx.HTTPError as exc:
+            logger.warning("Hunter: {}, попытка {}", type(exc).__name__, attempt + 1)
+            await asyncio.sleep(2 ** attempt)
+            continue
+        if resp.status_code == 200:
+            status = (resp.json().get("data") or {}).get("status", "")
+            return {
+                "valid": ("verified", "проверено через Hunter"),
+                "invalid": ("invalid", "Hunter: ящик не работает"),
+                "accept_all": ("risky", NOTE_CATCH_ALL),
+                "webmail": ("risky", "Hunter: ящик на бесплатной почте"),
+                "disposable": ("risky", "Hunter: одноразовый ящик"),
+            }.get(status)
+        if resp.status_code == 451:
+            return "blocked", "владелец адреса запретил обработку (Hunter 451)"
+        if resp.status_code in (401, 429):
+            budget.stopped = "ключ Hunter не принят" if resp.status_code == 401 else "лимит Hunter исчерпан"
+            logger.warning("Hunter: {}", budget.stopped)
+            return None
+        # 202 — проверка ещё идёт, 403 — слишком частые запросы, 5xx — временный сбой.
+        logger.warning("Hunter ответил {}, попытка {}", resp.status_code, attempt + 1)
+        await asyncio.sleep(2 ** attempt)
+    return None
+
+
+async def verify_addresses(
+    addresses: list[str],
+    *,
+    inn: str = "",
+    use_smtp: bool = True,
+    hunter: HunterBudget | None = None,
+    hunter_for: set[str] | None = None,
+) -> dict[str, Verdict]:
     """{адрес: (статус, пояснение)}. Одно соединение на домен."""
-    result: dict[str, tuple[str, str]] = {}
+    result: dict[str, Verdict] = {}
     pending: dict[str, list[str]] = {}
     for address in dict.fromkeys(addresses):
-        cached = db.cache_get("email", f"{inn}|{address}", CACHE_DAYS)
+        cached = db.cache_get("email", f"{inn}|{address}", SMTP_CACHE_DAYS)
         if cached:
             result[address] = (cached["status"], cached["note"])
         else:
             pending.setdefault(address.split("@")[1], []).append(address)
 
+    def remember(address: str, verdict: Verdict) -> None:
+        db.cache_set("email", f"{inn}|{address}", {"status": verdict[0], "note": verdict[1]})
+
     async def one(domain: str, items: list[str]) -> None:
         lock = _domain_locks.setdefault(domain, asyncio.Lock())
         async with lock:
             got = await asyncio.to_thread(_verify_domain_sync, domain, items, use_smtp)
-        for address, (status, note) in got.items():
-            result[address] = (status, note)
+        for address, verdict in got.items():
+            result[address] = verdict
             # Окончательные ответы запоминаем, сомнительные перепроверим в следующий раз.
-            if status in {"verified", "invalid"}:
-                db.cache_set("email", f"{inn}|{address}", {"status": status, "note": note})
+            if verdict[0] in {"verified", "invalid"}:
+                remember(address, verdict)
 
     await asyncio.gather(*[one(d, items) for d, items in pending.items()])
+
+    paid = [a for a in (hunter_for or set()) if a in result and result[a][0] == "mx_ok"]
+    if hunter and paid:
+        async with httpx.AsyncClient(timeout=30) as client:
+            for address in sorted(paid, key=addresses.index):
+                if not hunter.take():
+                    break
+                verdict = await _hunter_one(client, address, hunter)
+                if verdict:
+                    result[address] = verdict
+                    # Платный ответ запоминаем любой, чтобы не платить второй раз.
+                    remember(address, verdict)
     return result

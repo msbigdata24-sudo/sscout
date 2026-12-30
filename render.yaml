@@ -29,3 +29,7 @@ services:
         sync: false
       - key: DADATA_API_KEY
         sync: false
+      - key: HUNTER_API_KEY
+        sync: false
+      - key: HUNTER_LIMIT
+        sync: false

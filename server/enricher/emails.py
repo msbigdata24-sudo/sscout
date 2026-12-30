@@ -245,7 +245,12 @@ def pick_general(emails: list[Email]) -> str:
 def company_styles(emails: list[Email]) -> list[str]:
     """Как эта компания строит личные адреса, по убыванию частоты."""
     counts = Counter(local_style(e.local) for e in emails if e.klass == "A")
-    return [s for s, n in counts.most_common() if s in {"first.last", "f.last", "last.f", "lastfm", "last"} and n >= 2]
+    total = sum(counts.values())
+    # Шаблоном считаем то, что встречается хотя бы у каждого пятого: пара случайных адресов не в счёт.
+    return [
+        s for s, n in counts.most_common()
+        if s in {"first.last", "f.last", "last.f", "lastfm", "last"} and n >= 2 and n * 5 >= total
+    ]
 
 
 def mail_domain(emails: list[Email]) -> str:
