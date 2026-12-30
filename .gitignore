@@ -1,6 +1,7 @@
 .env
 data/*.db
 data/enrich/
+data/test-tmp/
 logs/
 __pycache__/
 *.pyc

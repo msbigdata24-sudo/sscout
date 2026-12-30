@@ -39,6 +39,7 @@ class Options:
     guess: bool = True
     smtp: bool = True
     site_people: bool = True
+    zenrows: bool = False
     min_revenue_mln: float = 50.0
     concurrency: int = ENRICH_CONCURRENCY
     http_timeout: float = 10.0
@@ -86,7 +87,7 @@ async def process_record(
 
     found = SiteResult()
     if options.site_people and crawl_domain:
-        found = await find_people(crawl_domain, options.http_timeout)
+        found = await find_people(crawl_domain, options.http_timeout, proxy_dead=options.zenrows)
         if found.note:
             notes.append(found.note)
     stage("site")
@@ -138,11 +139,12 @@ async def process_record(
     guesses: dict[str, list[str]] = {}
     if options.guess and domain and not is_public_mail(domain):
         styles = company_styles(emails)
+        in_file = {e.address for e in emails}
         for fio, position, note in targets[:6]:
             for local in guess_locals(fio, styles):
                 address = f"{local}@{domain}"
-                # Уже найденный адрес догадкой не дублируем.
-                if address in contacts:
+                # Уже найденный или отброшенный адрес из выгрузки догадкой не дублируем.
+                if address in contacts or address in in_file:
                     continue
                 add(address, klass="guessed", source="guessed", fio=fio, position=position, note=note)
                 guesses.setdefault(fio, []).append(address)
@@ -205,6 +207,15 @@ async def process_record(
     return company, rows, rejected
 
 
+def _level(note: str) -> str:
+    """Уровень строки в логе на экране: сбой компании, беда с сайтом или обычный ход."""
+    if note.startswith("ошибка:"):
+        return "ERROR"
+    if any(mark in note for mark in ("не открылся", "отдаёт ошибки", "слишком долго", "не помог", "закрыт для робота", "сайт:")):
+        return "WARNING"
+    return "INFO"
+
+
 def _write_files(job_id: str) -> str:
     ENRICH_DIR.mkdir(parents=True, exist_ok=True)
     path = ENRICH_DIR / f"{job_id}.xlsx"
@@ -231,7 +242,7 @@ async def _work(job_id: str) -> None:
     total = len(records)
     done = len(finished)
     logs = job["logs"]
-    logs.append(f"Продолжаю: готово {done} из {total}" if done else f"Старт: компаний — {total}")
+    logs.append(f"INFO · Продолжаю: готово {done} из {total}" if done else f"INFO · Старт: компаний — {total}")
     stages = {name: done for name in ("file", "mail", "site", "check")}
 
     saved_at = 0.0
@@ -254,13 +265,13 @@ async def _work(job_id: str) -> None:
     if options.smtp:
         smtp_ok = await asyncio.to_thread(smtp_port_open)
         logs.append(
-            "Порт 25 открыт: проверяю сами ящики"
+            "INFO · Порт 25 открыт: проверяю сами ящики"
             if smtp_ok
-            else "Порт 25 на этом сервере закрыт: ящики не проверяю, только домены (статус mx_ok)"
+            else "WARNING · Порт 25 на этом сервере закрыт: ящики не проверяю, только домены (статус mx_ok)"
         )
         hunter = HunterBudget()
         if hunter.left:
-            logs.append(f"Hunter подключён: проверит до {hunter.left} подобранных адресов")
+            logs.append(f"INFO · Hunter подключён: проверит до {hunter.left} подобранных адресов")
         else:
             hunter = None
     save()
@@ -282,22 +293,24 @@ async def _work(job_id: str) -> None:
                 company, contacts, rejected = {"inn": record.inn, "name": label, "note": f"ошибка: {exc}"}, [], []
             db.add_enrich_row(job_id, index, company, contacts, rejected)
             done += 1
+            note = company.get("note") or ""
             line = f"{done}/{total} · {label} · личных почт {company.get('personal_count', 0)}"
-            if company.get("note"):
-                line += f" · {company['note'][:80]}"
-            logs.append(line)
-            log.info(line)
+            if note:
+                line += f" · {note[:80]}"
+            level = _level(note)
+            logs.append(f"{level} · {line}")
+            log.log(level, line)
             save(force=False)
 
     await asyncio.gather(*[one(i, r) for i, r in enumerate(records) if i not in finished])
 
     if hunter and hunter.used:
-        logs.append(f"Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
-    logs.append("Собираю файл…")
+        logs.append(f"INFO · Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
+    logs.append("INFO · Собираю файл…")
     save()
     out_path = await asyncio.to_thread(_write_files, job_id)
     status = "done" if _running.get(job_id) else "stopped"
-    logs[-1] = "Готово, файл можно скачать" if status == "done" else "Остановлено, в файле то, что успели"
+    logs[-1] = "INFO · Готово, файл можно скачать" if status == "done" else "WARNING · Остановлено, в файле то, что успели"
     db.update_enrich_job(job_id, status=status, output_path=out_path, logs=logs[-80:])
     log.info("задача {}: {}", job_id, status)
 

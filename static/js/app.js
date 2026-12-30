@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-1000";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-filter";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2523,7 +2523,18 @@
     }
   }
 
-  function setEnrichProgress(done, total, status) {
+  // Текущий этап — тот, на котором сейчас застряло больше всего начатых компаний.
+  function enrichStageNow(stages, total) {
+    const count = (name) => Number(stages?.[name] || 0);
+    if (total && count("check") >= total) return "собираю файл";
+    const steps = [["mail", "file", "разбор почты"], ["site", "mail", "обход сайтов"], ["check", "site", "проверка почты"]];
+    const busy = steps
+      .map(([name, before, title]) => ({ name, title, waiting: count(before) - count(name) }))
+      .sort((a, b) => b.waiting - a.waiting)[0];
+    return busy.waiting > 0 ? `${busy.title} (${count(busy.name)} из ${total})` : "разбор файла";
+  }
+
+  function setEnrichProgress(done, total, status, stages) {
     const pct = status === "done" ? 100 : (total ? Math.min(99, Math.round(100 * done / total)) : 0);
     const fill = $("#enrich-progress-fill");
     const bar = $("#enrich-progress-bar");
@@ -2536,7 +2547,9 @@
       if (status === "done") label.textContent = `Готово: ${done} из ${total}`;
       else if (status === "error") label.textContent = "Ошибка обработки";
       else if (status === "stopped") label.textContent = `Остановлено: ${done} из ${total}`;
-      else label.textContent = `Обработано ${done} из ${total}`;
+      else label.textContent = total
+        ? `Обработано ${done} из ${total}. Текущий этап: ${enrichStageNow(stages, total)}`
+        : "Отправляю файл…";
     }
   }
 
@@ -2552,7 +2565,10 @@
   function renderEnrichLogs(logs) {
     const box = $("#enrich-logs");
     if (!box) return;
-    box.innerHTML = (logs || []).map((line) => `<div>${enrichEscape(line)}</div>`).join("") || "";
+    const tone = { WARNING: " log-warn", ERROR: " log-err" };
+    box.innerHTML = (logs || [])
+      .map((line) => `<div class="log-line${tone[String(line).split(" ")[0]] || ""}">${enrichEscape(line)}</div>`)
+      .join("");
     box.scrollTop = box.scrollHeight;
   }
 
@@ -2575,7 +2591,7 @@
     cBody.innerHTML = companies.map((r) => `<tr>${[r.name, r.site, r.director || manager(r.note), r.general_email, r.phone, String(r.personal_count ?? 0)].map(cell).join("")}</tr>`).join("");
     pBody.innerHTML = (contacts || [])
       .map((r) => `<tr>${[r.company, r.fio, r.position, r.email, ENRICH_CLASS[r.klass] || r.klass, ENRICH_STATUS[r.status] || r.status].map(cell).join("")}</tr>`)
-      .join("") || `<tr><td colspan="6">Личных адресов пока нет</td></tr>`;
+      .join("") || `<tr><td colspan="6">${$("#enrich-only")?.value ? "С таким статусом адресов нет" : "Личных адресов пока нет"}</td></tr>`;
   }
 
   function setEnrichButtons(running, data) {
@@ -2620,7 +2636,8 @@
 
   async function pollEnrichJob() {
     if (!enrichJobId) return;
-    const res = await fetch(`${API_BASE}/api/enrich/status/${enrichJobId}`);
+    const only = $("#enrich-only")?.value || "";
+    const res = await fetch(`${API_BASE}/api/enrich/status/${enrichJobId}?only=${encodeURIComponent(only)}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       // Пока сервер перезапускается, просто спрашиваем снова.
@@ -2631,7 +2648,7 @@
       enrichJobId = null;
       return;
     }
-    setEnrichProgress(data.done || 0, data.total || 0, data.status);
+    setEnrichProgress(data.done || 0, data.total || 0, data.status, data.stages);
     setEnrichStages(data.stages, data.total || 0);
     renderEnrichLogs(data.logs || []);
     renderEnrichPreview(data.companies, data.contacts, data.counts);
@@ -2702,7 +2719,7 @@
     body.append("max_companies", String(Number($("#enrich-max")?.value || 1000)));
     body.append("concurrency", String(Number($("#enrich-parallel")?.value || 10)));
     body.append("http_timeout", String(Number($("#enrich-timeout")?.value || 10)));
-    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"]]
+    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"], ["zenrows", "#enrich-zenrows"]]
       .forEach(([name, selector]) => body.append(name, $(selector)?.checked ? "true" : "false"));
     body.append("min_revenue", String(Number($("#enrich-revenue")?.value || 0)));
     unlockEnrichSound();
@@ -2732,7 +2749,20 @@
     toast("Новые компании не начинаю, начатые доделаю");
   }
 
+  async function checkEnrichZenrows() {
+    const res = await fetch(`${API_BASE}/api/enrich/settings`);
+    const data = await res.json();
+    const box = $("#enrich-zenrows");
+    const hint = $("#enrich-zenrows-hint");
+    if (!box || data.zenrows) return;
+    box.disabled = true;
+    box.closest("label")?.classList.add("is-off");
+    if (hint) hint.textContent = "Ключ ZenRows на сервере не задан.";
+  }
+
   function bindEnrichUi() {
+    checkEnrichZenrows().catch(() => {});
+    $("#enrich-only")?.addEventListener("change", () => pollEnrichJob().catch(() => {}));
     $("#btn-enrich-start")?.addEventListener("click", () => startEnrich());
     $("#btn-enrich-stop")?.addEventListener("click", () => stopEnrich());
     $("#btn-enrich-resume")?.addEventListener("click", () => resumeEnrich());

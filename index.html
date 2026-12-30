@@ -877,6 +877,7 @@
     .log-line.log-muted { opacity: 0.75; }
     .log-line.log-ok { color: #7cbc86; }
     .log-line.log-err { color: #e08a7a; }
+    .log-line.log-warn { color: #e5b567; }
     .log-ts { color: #e09a5a; margin-right: 6px; }
 
     .history-item {
@@ -965,6 +966,8 @@
     .enrich-checks .hint { display: block; margin-top: 0; }
     .enrich-checks label.is-off { color: var(--muted); }
     .enrich-revenue { max-width: 260px; }
+    .enrich-only { max-width: 300px; }
+    .enrich-only select { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; padding: 9px 11px; }
     .enrich-revenue input { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; padding: 9px 11px; }
     .enrich-num input { width: 100%; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); font: inherit; padding: 9px 11px; }
     .enrich-columns, .enrich-manual, .enrich-settings { margin-bottom: 16px; }
@@ -1486,7 +1489,7 @@
           <p>Файл СБИС → ЛПР с читаемыми почтами.</p>
         </header>
 
-        <div class="enrich-note">Данные компании берутся из файла СБИС. Обогащение привязывает личные корпоративные email к ФИО, верифицирует их и добавляет доп. ЛПР с сайта. DaData/ZenRows — опционально, только если в файле нет сайта или директора.</div>
+        <div class="enrich-note">Данные компании берутся из файла СБИС. Обогащение привязывает личные корпоративные email к ФИО, верифицирует их и добавляет доп. ЛПР с сайта. ZenRows открывает сайты, закрытые для робота, и по галочке — не ответившие. DaData — только если в файле нет сайта или директора.</div>
 
         <div class="card">
           <div class="card-title">Файл из СБИС</div>
@@ -1506,7 +1509,7 @@
             <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Два самых вероятных адреса директора.</span></span></label>
             <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint">На Render порт 25 закрыт: ящик не проверяется, статус mx_ok (домен принимает почту).</span></span></label>
             <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
-            <label class="is-off"><input type="checkbox" disabled><span>HH-фолбэк<span class="hint">Пока не подключён.</span></span></label>
+            <label><input type="checkbox" id="enrich-zenrows"><span>Не открылся сайт — пробовать через ZenRows<span class="hint" id="enrich-zenrows-hint">Платно: до 30 кредитов ZenRows на такую компанию.</span></span></label>
           </div>
 
           <div class="field enrich-revenue">
@@ -1515,7 +1518,7 @@
             <p class="hint">0 — брать все компании.</p>
           </div>
 
-          <details class="enrich-settings">
+          <details class="enrich-settings" open>
             <summary>Настройки</summary>
             <div class="enrich-column-grid enrich-num">
               <div><label for="enrich-max">Максимум компаний</label><input type="number" id="enrich-max" min="1" max="5000" value="1000"></div>
@@ -1582,6 +1585,17 @@
           </div>
           <div>
             <h3>Личные адреса</h3>
+            <div class="field enrich-only">
+              <label for="enrich-only">Показывать</label>
+              <select id="enrich-only">
+                <option value="">все статусы</option>
+                <option value="verified">только «подтверждён»</option>
+                <option value="mx_ok">только «домен принимает»</option>
+                <option value="risky">только «под вопросом»</option>
+                <option value="unknown">только «нет ответа»</option>
+                <option value="invalid">только «не работает»</option>
+              </select>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>

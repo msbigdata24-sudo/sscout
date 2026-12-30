@@ -3,10 +3,17 @@ from __future__ import annotations
 import json
 from itertools import islice
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from server.config import ENRICH_CONCURRENCY, ENRICH_DIR, ENRICH_MAX_INNS, HUNTER_API_KEY, HUNTER_LIMIT
+from server.config import (
+    ENRICH_CONCURRENCY,
+    ENRICH_DIR,
+    ENRICH_MAX_INNS,
+    HUNTER_API_KEY,
+    HUNTER_LIMIT,
+    ZENROWS_API_KEY,
+)
 from server.db import db
 from server.enricher.inn import parse_inn_list
 from server.enricher.jobs import Options, resume_job, start_job, stop_job
@@ -55,6 +62,7 @@ async def enrich_start(
     guess: bool = Form(default=True),
     smtp: bool = Form(default=True),
     site_people: bool = Form(default=True),
+    zenrows: bool = Form(default=False),
     min_revenue: float = Form(default=50.0),
     max_companies: int = Form(default=1000),
     concurrency: int = Form(default=ENRICH_CONCURRENCY),
@@ -77,6 +85,7 @@ async def enrich_start(
         guess=guess,
         smtp=smtp,
         site_people=site_people,
+        zenrows=zenrows,
         min_revenue_mln=max(0.0, min_revenue),
         concurrency=max(1, min(20, concurrency)),
         http_timeout=max(3.0, min(30.0, http_timeout)),
@@ -101,11 +110,12 @@ def enrich_settings():
         "concurrency": ENRICH_CONCURRENCY,
         "hunter": bool(HUNTER_API_KEY),
         "hunter_limit": HUNTER_LIMIT,
+        "zenrows": bool(ZENROWS_API_KEY),
     }
 
 
 @router.get("/status/{job_id}")
-def enrich_status(job_id: str):
+def enrich_status(job_id: str, only: str = Query(default="")):
     job = _job(job_id)
     total = job["total"]
     done = job["done"]
@@ -113,7 +123,14 @@ def enrich_status(job_id: str):
     ready = status in {"done", "stopped"} and bool(job.get("output_path"))
     # На экран — только начало таблиц, полные данные в файле.
     companies = list(islice(db.iter_enrich_rows(job_id, "company"), 100))
-    contacts = list(islice((c for c in db.iter_enrich_rows(job_id, "contacts") if c.get("klass") != "B"), 200))
+    # Отбор по статусу делаем здесь: на экран уходят только первые 200 строк из всех.
+    contacts = list(islice(
+        (
+            c for c in db.iter_enrich_rows(job_id, "contacts")
+            if c.get("klass") != "B" and (not only or c.get("status") == only)
+        ),
+        200,
+    ))
     return {
         "id": job_id,
         "status": status,

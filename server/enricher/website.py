@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from loguru import logger
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from server.config import ZENROWS_API_KEY
@@ -156,7 +157,18 @@ def _extra_links(html: str, base: str) -> list[str]:
     return out[:4]
 
 
-async def _crawl(domain: str, result: SiteResult, page_timeout: float) -> None:
+async def _via_proxy(client: httpx.AsyncClient, url: str, *, js_render: bool) -> str:
+    try:
+        page, code = await _via_zenrows(client, url, js_render=js_render)
+    except httpx.HTTPError as exc:
+        logger.warning("{}: ZenRows не ответил ({})", url, type(exc).__name__)
+        return ""
+    if not page:
+        logger.warning("{}: ZenRows вернул код {}", url, code)
+    return page
+
+
+async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dead: bool) -> None:
     timeout = httpx.Timeout(page_timeout, connect=min(8.0, page_timeout))
     people: dict[str, SitePerson] = {}
 
@@ -177,12 +189,14 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float) -> None:
             root = f"http://{domain}/"
             status, html, final = await _direct(client, root)
         blocked = _looks_blocked(status, html)
-        if blocked and ZENROWS_API_KEY:
+        # Сайт не ответил серверу: из России через прокси он может открыться. Это платно, только по галочке.
+        dead = not blocked and (not status or status >= 500)
+        if ZENROWS_API_KEY and (blocked or (dead and proxy_dead)):
             result.used_proxy = True
         elif not status:
             result.note = "сайт не открылся"
             return
-        elif status >= 500 and not blocked:
+        elif dead:
             result.note = "сайт отдаёт ошибки"
             return
         elif blocked:
@@ -196,9 +210,18 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float) -> None:
         if result.used_proxy:
             async with httpx.AsyncClient(timeout=httpx.Timeout(40)) as proxy:
                 for url in [root, urljoin(root, "/contacts"), urljoin(root, "/kontakty")][:MAX_PROXY_PAGES]:
-                    page, _code = await _via_zenrows(proxy, url, js_render=True)
+                    # Отрисовка дороже в 2,5 раза и нужна против защиты, а не против недоступности.
+                    page = await _via_proxy(proxy, url, js_render=blocked)
                     if page:
                         take(page)
+                    elif dead and url == root:
+                        break
+            if result.pages_ok:
+                result.note = "сайт открыт через ZenRows"
+            elif dead:
+                result.note = "сайт не открылся, ZenRows тоже не помог"
+            else:
+                result.note = "сайт закрыт для робота, ZenRows не помог"
             return
 
         if status < 400:
@@ -214,14 +237,16 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float) -> None:
                 take(page)
 
 
-async def find_people(domain: str, page_timeout: float = PAGE_TIMEOUT) -> SiteResult:
+async def find_people(domain: str, page_timeout: float = PAGE_TIMEOUT, proxy_dead: bool = False) -> SiteResult:
     cached = db.cache_get("site", domain, CACHE_DAYS)
     if cached:
         cached["people"] = [SitePerson(**p) for p in cached["people"]]
         return SiteResult(**cached)
     result = SiteResult()
     try:
-        await asyncio.wait_for(_crawl(domain, result, page_timeout), SITE_BUDGET)
+        # Через прокси страницы идут дольше, поэтому потолок вдвое больше.
+        budget = SITE_BUDGET * 2 if proxy_dead else SITE_BUDGET
+        await asyncio.wait_for(_crawl(domain, result, page_timeout, proxy_dead), budget)
     except (asyncio.TimeoutError, TimeoutError):
         result.note = "сайт отвечает слишком долго"
     except Exception as exc:
