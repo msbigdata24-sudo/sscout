@@ -58,6 +58,18 @@ def test_zenrows_stops_after_the_first_refusal(monkeypatch):
     assert len(asked) == 1 and result.note == "сайт не открылся, ZenRows тоже не помог"
 
 
+def test_zenrows_without_credits_says_so(monkeypatch):
+    _dead_site(monkeypatch, "")
+
+    async def no_credits(_client, _url, *, js_render=False):
+        return "", 402
+
+    monkeypatch.setattr(website, "_via_zenrows", no_credits)
+    result = asyncio.run(website.find_people(_domain(), proxy_dead=True))
+    assert result.note == "сайт не открылся: на ZenRows кончились кредиты"
+    assert jobs._level(result.note) == "WARNING"
+
+
 def test_guess_skips_address_that_is_already_in_the_file():
     domain = _domain()
     director = "Горбань Николай Николаевич"

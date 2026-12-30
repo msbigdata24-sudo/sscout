@@ -157,15 +157,15 @@ def _extra_links(html: str, base: str) -> list[str]:
     return out[:4]
 
 
-async def _via_proxy(client: httpx.AsyncClient, url: str, *, js_render: bool) -> str:
+async def _via_proxy(client: httpx.AsyncClient, url: str, *, js_render: bool) -> tuple[str, int]:
     try:
         page, code = await _via_zenrows(client, url, js_render=js_render)
     except httpx.HTTPError as exc:
         logger.warning("{}: ZenRows не ответил ({})", url, type(exc).__name__)
-        return ""
+        return "", 0
     if not page:
         logger.warning("{}: ZenRows вернул код {}", url, code)
-    return page
+    return page, code
 
 
 async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dead: bool) -> None:
@@ -208,16 +208,24 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
         urls = list(dict.fromkeys(links + [urljoin(base, p) for p in PAGE_PATHS]))
 
         if result.used_proxy:
+            no_credits = False
             async with httpx.AsyncClient(timeout=httpx.Timeout(40)) as proxy:
                 for url in [root, urljoin(root, "/contacts"), urljoin(root, "/kontakty")][:MAX_PROXY_PAGES]:
                     # Отрисовка дороже в 2,5 раза и нужна против защиты, а не против недоступности.
-                    page = await _via_proxy(proxy, url, js_render=blocked)
+                    page, code = await _via_proxy(proxy, url, js_render=blocked)
                     if page:
                         take(page)
+                    elif code == 402:
+                        # 402 у ZenRows — кончились кредиты или достигнут лимит ключа.
+                        no_credits = True
+                        break
                     elif dead and url == root:
                         break
             if result.pages_ok:
                 result.note = "сайт открыт через ZenRows"
+            elif no_credits:
+                reason = "сайт не открылся" if dead else "сайт закрыт для робота"
+                result.note = f"{reason}: на ZenRows кончились кредиты"
             elif dead:
                 result.note = "сайт не открылся, ZenRows тоже не помог"
             else:
