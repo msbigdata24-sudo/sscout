@@ -60,8 +60,8 @@ def test_phones_and_money():
 def test_guess_and_match():
     fio = "Яскин Сергей Александрович"
     assert guess_locals(fio) == ["sergey.yaskin", "s.yaskin"]
-    # У компании свой шаблон — он идёт первым.
-    assert guess_locals(fio, ["lastfm"]) == ["yaskinsa", "sergey.yaskin"]
+    # У компании свой шаблон — он идёт первым. Имя.фамилия и буква.фамилия остаются следом.
+    assert guess_locals(fio, ["lastfm"], limit=4) == ["yaskinsa", "sergey.yaskin", "s.yaskin", "yaskin"]
     assert local_matches_person("yaskinsa", fio)
     assert local_matches_person("s.yaskin", fio)
     assert not local_matches_person("elena.yaskina", fio)
@@ -133,7 +133,7 @@ def test_pipeline_without_network(monkeypatch, tmp_path):
     assert company["general_email"] == "info@romashka.ru" and company["personal_count"] == 1
     # Оба варианта остаются, даже если один уже подтвердился.
     guessed = sorted(c["email"] for c in contacts if c["klass"] == "guessed")
-    assert len(guessed) == 2 and "p.petrov@romashka.ru" in guessed
+    assert guessed == ["p.petrov@romashka.ru", "petr.petrov@romashka.ru"]
     assert [r["email"] for r in rejected] == ["petr@mail.ru"]
     buf = io.BytesIO()
     write_xlsx(buf, [company], contacts, rejected)

@@ -26,6 +26,7 @@ COMPANY_COLUMNS = (
     ("staff", "Сотрудники", 12), ("director", "Директор", 34), ("general_email", "Общий email", 32),
     ("phone", "Основной телефон", 20), ("personal_count", "Личных корп. почт", 18),
     ("guessed_count", "Подобранных почт", 17), ("verified_count", "Верифицированных", 18),
+    ("ready_count", "Готовых контактов", 18), ("domain_check", "Проверяемость домена", 20),
     ("revenue_text", "Выручка", 16), ("note", "Примечание", 78),
 )
 TOP_COLUMNS = (("score", "Балл", 8),) + CONTACT_COLUMNS
@@ -123,6 +124,56 @@ def screen_top(contacts: list[dict[str, Any]], per_company: int = 3) -> list[dic
             continue
         seen[key] = seen.get(key, 0) + 1
         out.append(row)
+    return out
+
+
+def domain_checkability(rows: list[dict[str, Any]]) -> str:
+    """ok | catch-all | нет MX. Смотрим статусы адресов этой компании."""
+    notes = " ".join(str(row.get("note") or "") for row in rows)
+    statuses = {row.get("status") for row in rows}
+    if "принимает любые адреса" in notes:
+        return "catch-all"
+    if rows and statuses <= {"invalid", ""} and "нет почтового сервера" in notes:
+        return "нет MX"
+    if any(row.get("status") in {"verified", "mx_ok", "risky", "unknown"} for row in rows):
+        return "ok"
+    if any(row.get("status") == "invalid" for row in rows):
+        return "нет MX"
+    return "ok"
+
+
+def ready_contacts(rows: list[dict[str, Any]], *, catch_all: bool) -> int:
+    """Личные адреса с человеком, на которые партнёр может писать."""
+    count = 0
+    for row in rows:
+        if row.get("klass") != "A":
+            continue
+        status = row.get("status")
+        if catch_all:
+            # На catch-all партнёр пишет по личным адресам выгрузки, даже если ФИО из букв не собралось.
+            if row.get("source") == "sbis" and status == "mx_ok":
+                count += 1
+        elif (row.get("fio") or row.get("position")) and status in {"verified", "mx_ok"}:
+            count += 1
+    return count
+
+
+def status_split(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Пять чисел для экрана валидации."""
+    out = {"verified": 0, "catch_all": 0, "unknown": 0, "invalid": 0, "mx_only": 0}
+    for row in rows:
+        status = row.get("status") or ""
+        note = str(row.get("note") or "")
+        if status == "verified":
+            out["verified"] += 1
+        elif status == "risky" and "принимает любые адреса" in note:
+            out["catch_all"] += 1
+        elif status == "unknown":
+            out["unknown"] += 1
+        elif status == "invalid":
+            out["invalid"] += 1
+        elif status == "mx_ok":
+            out["mx_only"] += 1
     return out
 
 

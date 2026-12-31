@@ -224,9 +224,10 @@ def test_reoon_cache_roundtrip_and_pick_limit():
     }
     picked = reoon_pick(contacts, 2, include_sbis=False)
     assert picked == {"dir@firma.ru", "d2@firma.ru"}
-    assert "a@firma.ru" not in reoon_pick(contacts, 5, include_sbis=False)
-    assert "boss@mail.ru" not in reoon_pick(contacts, 5, include_sbis=True)
-    assert "a@firma.ru" in reoon_pick(contacts, 5, include_sbis=True)
+    assert "a@firma.ru" not in reoon_pick(contacts, 2, include_sbis=False)
+    assert "sales@firma.ru" not in reoon_pick(contacts, 2, include_sbis=False)
+    assert "boss@mail.ru" not in reoon_pick(contacts, 2, include_sbis=True)
+    assert "a@firma.ru" not in reoon_pick(contacts, 2, include_sbis=True)
 
 
 def test_arkhbum_fallback_comes_from_mail_not_public():
@@ -246,6 +247,28 @@ def test_arkhbum_fallback_comes_from_mail_not_public():
     assert "arkhbum.ru" in hosts
     assert "db.appm.ru" not in hosts
     assert all(not host.endswith(("mail.ru", "yandex.ru", "gmail.com")) for host in hosts)
+
+    pavlovsk = next(item for item in records if item.inn == "3620005854")
+    pav_emails = classify_emails(pavlovsk.emails_raw, site_domains=["aprotec.ru"], company_name=pavlovsk.name)
+    pav_hosts = mail_fallback_hosts(pav_emails, ["aprotec.ru"], pavlovsk.name)
+    assert "vrn.ru" not in pav_hosts
+    assert "kalibr.vrn.ru" not in pav_hosts
+
+    ust = next(item for item in records if item.inn == "4707013516")
+    ust_emails = classify_emails(ust.emails_raw, site_domains=["disclosure.ru"], company_name=ust.name)
+    ust_hosts = mail_fallback_hosts(ust_emails, ["disclosure.ru"], ust.name)
+    assert "ustlugaoil.ru" in ust_hosts
+
+    simple = next(item for item in records if item.inn == "7711078582")
+    simple_emails = classify_emails(simple.emails_raw, site_domains=["simple.ru"], company_name=simple.name)
+    from server.enricher.emails import company_styles
+    from server.enricher.names import guess_locals
+
+    styles = company_styles(simple_emails) + ["first.last", "f.last"]
+    guessed = guess_locals(simple.director, styles, limit=4, fill=False)
+    assert "kashirin" in guessed
+    assert "maksim.kashirin" in guessed
+    assert "m.kashirin" in guessed
 
 
 def test_finish_time_is_moscow_and_goes_into_filename():
@@ -270,6 +293,21 @@ def test_top_only_workbook_has_one_sheet():
     write_xlsx(buf, [], [{"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "guessed",
                           "email": "dir@firma.ru", "status": "mx_ok"}], [], top_only=True)
     assert load_workbook(buf).sheetnames == ["ЛПР (топ)"]
+
+
+def test_ready_contacts_skip_guessed_on_catch_all():
+    from server.enricher.output import domain_checkability, ready_contacts
+
+    sbis = {"klass": "A", "source": "sbis", "fio": "Иванов", "position": "", "status": "mx_ok", "note": ""}
+    guessed = {
+        "klass": "guessed", "source": "guessed", "fio": "Петров", "position": "Руководитель",
+        "status": "risky", "note": "домен принимает любые адреса, проверить ящик нельзя",
+    }
+    nameless = {"klass": "A", "source": "sbis", "fio": "", "position": "", "status": "mx_ok", "note": ""}
+    assert ready_contacts([sbis, guessed, nameless], catch_all=True) == 2
+    assert ready_contacts([sbis, guessed, nameless], catch_all=False) == 1
+    assert domain_checkability([guessed]) == "catch-all"
+    assert domain_checkability([{"status": "invalid", "note": "у домена нет почтового сервера (MX)"}]) == "нет MX"
 
 
 def test_log_levels():

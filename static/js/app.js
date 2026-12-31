@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-time";
+  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-scale";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2588,9 +2588,13 @@
         : "";
     }
     if (checkNote) {
-      checkNote.textContent = mailOnly
-        ? `Валидация: подтверждено ${verified}, ящики не проверялись, виден только почтовый домен.`
-        : (stages?.check_kind === 1 ? `Валидация: подтверждено ${verified}.` : "");
+      const catchAll = Number(stages?.catch_n || 0);
+      const unknown = Number(stages?.unknown_n || 0);
+      const invalid = Number(stages?.invalid_n || 0);
+      const mxOnly = Number(stages?.mx_n || 0);
+      checkNote.textContent = (verified || catchAll || unknown || invalid || mxOnly || stages?.check_kind === 0 || stages?.check_kind === 1)
+        ? `Валидация: подтверждено ${verified}, не проверяемо ${catchAll}, Reoon не смог ${unknown}, не работает ${invalid}, только MX ${mxOnly}.`
+        : "";
     }
   }
 
@@ -2758,9 +2762,9 @@
     body.append("max_companies", String(Number($("#enrich-max")?.value || 1000)));
     body.append("concurrency", String(Number($("#enrich-parallel")?.value || 10)));
     body.append("http_timeout", String(Number($("#enrich-timeout")?.value || 10)));
-    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"], ["zenrows", "#enrich-zenrows"], ["reoon_sbis", "#enrich-reoon-sbis"]]
+    [["use_file_site", "#enrich-use-site"], ["guess", "#enrich-guess"], ["smtp", "#enrich-smtp"], ["site_people", "#enrich-site-people"], ["zenrows", "#enrich-zenrows"]]
       .forEach(([name, selector]) => body.append(name, $(selector)?.checked ? "true" : "false"));
-    body.append("reoon_n", String(Number($("#enrich-reoon-n")?.value || 5)));
+    body.append("reoon_n", String(Number($("#enrich-reoon-n")?.value || 2)));
     body.append("min_revenue", String(Number($("#enrich-revenue")?.value || 0)));
     unlockEnrichSound();
     setEnrichButtons(true, null);

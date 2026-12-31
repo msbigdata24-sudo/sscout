@@ -145,6 +145,13 @@ class Database:
                         note TEXT NOT NULL DEFAULT '',
                         checked_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS mx_cache (
+                        domain TEXT PRIMARY KEY,
+                        has_mx INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        hosts_json TEXT NOT NULL DEFAULT '[]',
+                        checked_at TEXT NOT NULL
+                    );
                     """
                 )
                 have = {row["name"] for row in conn.execute("PRAGMA table_info(enrich_jobs)")}
@@ -476,6 +483,35 @@ class Database:
         if age.days >= max_age_days:
             return None
         return {"status": row["status"], "note": row["note"] or ""}
+
+    def mx_get(self, domain: str, max_age_days: int = 7) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT has_mx, state, hosts_json, checked_at FROM mx_cache WHERE domain = ?",
+                    (domain.lower(),),
+                ).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(row["checked_at"])
+        if age.days >= max_age_days:
+            return None
+        return {"state": row["state"], "hosts": json.loads(row["hosts_json"] or "[]"), "has_mx": bool(row["has_mx"])}
+
+    def mx_put(self, domain: str, state: str, hosts: list[str]) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO mx_cache (domain, has_mx, state, hosts_json, checked_at) VALUES (?, ?, ?, ?, ?)",
+                    (domain.lower(), 1 if state == "ok" else 0, state, json.dumps(hosts), _utc_now()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
 
     def reoon_put(self, email: str, status: str, note: str) -> None:
         with self._lock:

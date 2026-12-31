@@ -14,8 +14,10 @@ KNOWN_TLDS = frozenset(
 
 # Зоны из двух частей: у udm.net.ru «своё имя» — udm.
 _TWO_PART_SUFFIXES = frozenset(
-    "com.ru net.ru org.ru pp.ru msk.ru spb.ru co.uk com.ua com.kz com.by co.il com.cn com.tr".split()
+    "com.ru net.ru org.ru pp.ru msk.ru spb.ru vrn.ru co.uk com.ua com.kz com.by co.il com.cn com.tr".split()
 )
+# Региональные зоны: сами по себе это не домен компании.
+REGIONAL_ZONES = frozenset("vrn.ru msk.ru spb.ru".split())
 
 # Почты на этих доменах — личные или чужих систем. В ЛПР не идут.
 PUBLIC_MAIL_DOMAINS = frozenset(
@@ -82,6 +84,12 @@ def brands_related(a: str, b: str) -> bool:
 def is_public_mail(domain: str) -> bool:
     d = (domain or "").lower()
     return any(d == p or d.endswith("." + p) for p in PUBLIC_MAIL_DOMAINS)
+
+
+def is_regional_zone(domain: str) -> bool:
+    """kalibr.vrn.ru и сам vrn.ru — областная зона, не бренд компании."""
+    host = (domain or "").lower().strip(".")
+    return any(host == zone or host.endswith("." + zone) for zone in REGIONAL_ZONES)
 
 
 def is_directory_site(host: str) -> bool:

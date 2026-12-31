@@ -17,12 +17,27 @@ from loguru import logger
 
 from server.config import ENRICH_CONCURRENCY, ENRICH_DIR
 from server.db import db
-from server.enricher.domains import brands_related, is_directory_site, is_public_mail, registrable
+from server.enricher.domains import (
+    brand,
+    brands_related,
+    is_directory_site,
+    is_public_mail,
+    is_regional_zone,
+    registrable,
+)
 from server.enricher.egrul import get_company
-from server.enricher.emails import Email, classify_emails, mail_domain, pick_general
+from server.enricher.emails import Email, classify_emails, company_styles, mail_domain, pick_general
 from server.enricher.logutil import job_logger, setup_enrich_logger
-from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local
-from server.enricher.output import catch_all_company_note, lpr_score, write_csv, write_xlsx
+from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local, translit_variants
+from server.enricher.output import (
+    catch_all_company_note,
+    domain_checkability,
+    lpr_score,
+    ready_contacts,
+    status_split,
+    write_csv,
+    write_xlsx,
+)
 from server.enricher.remote import RemoteVerifier
 from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
 from server.enricher.verify import HunterBudget, ReoonBudget, smtp_port_open, verify_addresses
@@ -45,52 +60,75 @@ class Options:
     min_revenue_mln: float = 50.0
     concurrency: int = ENRICH_CONCURRENCY
     http_timeout: float = 10.0
-    reoon_n: int = 5
+    reoon_n: int = 2
     reoon_sbis: bool = False
+
+
+def _company_tokens(company_name: str) -> set[str]:
+    out: set[str] = set()
+    for word in (company_name or "").replace('"', " ").split():
+        clean = "".join(ch for ch in word.lower() if ch.isalpha())
+        if len(clean) < 4:
+            continue
+        out.add(clean)
+        out.update(translit_variants(clean, limit=8))
+    return {w for w in out if len(w) >= 4}
+
+
+def _brand_matches_company(host: str, company_name: str, tried: list[str]) -> bool:
+    if any(brands_related(host, old) for old in tried if old):
+        return True
+    token = brand(host)
+    if len(token) < 4:
+        return False
+    return any(token in word or word in token for word in _company_tokens(company_name))
 
 
 def mail_fallback_hosts(emails: list[Email], tried: list[str], company_name: str) -> list[str]:
     """Корпоративные домены из почты, если сайт из файла не открылся."""
     tried_roots = {registrable(host) for host in tried if host}
+    rejected = {registrable(email.domain) for email in emails if email.klass == "C"}
+    counts: dict[str, int] = {}
     found: list[str] = []
     for email in emails:
         if email.klass not in "AB" or is_public_mail(email.domain) or is_directory_site(email.domain):
             continue
         host = registrable(email.domain)
-        if not host or host in tried_roots or host in found:
+        if not host:
+            continue
+        counts[host] = counts.get(host, 0) + 1
+        if host in tried_roots or host in found or host in rejected:
             continue
         found.append(host)
-    words = [w for w in (company_name or "").lower().replace('"', " ").split() if len(w) >= 4]
+    majority = max(counts, key=counts.get) if counts else ""
 
-    def related(host: str) -> bool:
-        if any(brands_related(host, old) for old in tried):
-            return True
-        token = host.split(".")[0]
-        return any(token in word or word in token for word in words if len(token) >= 4)
+    def allowed(host: str) -> bool:
+        named = _brand_matches_company(host, company_name, tried)
+        if is_regional_zone(host) and not named:
+            return False
+        if host in rejected:
+            return False
+        return named or host == majority
 
-    found.sort(key=lambda host: (0 if related(host) else 1, host))
-    return found[:2]
+    kept = [host for host in found if allowed(host)]
+    kept.sort(key=lambda host: (0 if _brand_matches_company(host, company_name, tried) else 1, host))
+    return kept[:2]
 
 
-def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bool) -> set[str]:
-    """Кого проверять через Reoon: сначала догадки директора, потом остальные ЛПР по баллу."""
-    cap = max(1, min(20, int(limit or 5)))
+def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bool = False) -> set[str]:
+    """Не больше двух подобранных адресов директора. Личные из выгрузки и сайт не трогаем."""
+    cap = max(1, min(2, int(limit or 2)))
     directors: list[dict[str, Any]] = []
-    rest: list[dict[str, Any]] = []
     for row in contacts.values():
         domain = (row.get("email") or "").split("@")[-1]
         if is_public_mail(domain):
             continue
         if row.get("klass") == "guessed" and "директор" in str(row.get("note") or "").lower():
             directors.append(row)
-        elif row.get("klass") == "guessed" or row.get("source") == "site":
-            rest.append(row)
-        elif include_sbis and row.get("klass") == "A" and row.get("source") == "sbis":
-            rest.append(row)
-    directors.sort(key=lambda row: row.get("email") or "")
-    rest.sort(key=lambda row: (-lpr_score(row), row.get("email") or ""))
+    # Шаблон компании без точки обычно короче и ближе к живым адресам выгрузки.
+    directors.sort(key=lambda row: (("." in (row.get("email") or "").split("@")[0]), row.get("email") or ""))
     picked: list[str] = []
-    for row in directors + rest:
+    for row in directors:
         email = row.get("email") or ""
         if email and email not in picked:
             picked.append(email)
@@ -165,15 +203,23 @@ async def process_record(
             if found.pages_ok:
                 site = candidate
                 break
+        fallback_opened = False
+        fallbacks = mail_fallback_hosts(emails, candidates, name) if not found.pages_ok else []
         if not found.pages_ok:
-            for extra in mail_fallback_hosts(emails, candidates, name):
+            for extra in fallbacks:
                 found = await find_people(extra, options.http_timeout, proxy_dead=options.zenrows)
                 notes.append(f"сайт фолбэк: {extra} (из email)")
                 if found.note and not found.pages_ok:
                     notes.append(f"{extra}: {found.note}")
                 if found.pages_ok:
                     site = extra
+                    fallback_opened = True
                     break
+            if not fallback_opened:
+                site = ""
+    else:
+        fallback_opened = False
+        fallbacks = []
     crawl_domain = site or ("" if is_public_mail(domain) else domain)
     stage("site")
 
@@ -222,12 +268,23 @@ async def process_record(
             targets.append((person.fio, person.position, "сотрудник с сайта: адрес подобран по шаблону"))
 
     guesses: dict[str, list[str]] = {}
-    if options.guess and domain and not is_public_mail(domain):
+    skip_guess = "домен не определён, guessed пропущен" in notes
+    guess_domain = domain
+    if guess_domain and is_regional_zone(guess_domain) and not _brand_matches_company(guess_domain, name, sites):
+        guess_domain = ""
+        if "домен не определён, guessed пропущен" not in notes:
+            notes.append("домен не определён, guessed пропущен")
+            skip_guess = True
+    if options.guess and guess_domain and not is_public_mail(guess_domain) and not skip_guess:
         in_file = {e.address for e in emails}
+        styles: list[str] = []
+        for style in company_styles(emails) + ["first.last", "f.last"]:
+            if style not in styles:
+                styles.append(style)
         for fio, position, note in targets[:6]:
-            # Одно правило на всех: имя.фамилия и буква.фамилия.
-            for local in guess_locals(fio, ["first.last", "f.last"]):
-                address = f"{local}@{domain}"
+            # Шаблон компании, если он виден в выгрузке, плюс имя.фамилия и буква.фамилия.
+            for local in guess_locals(fio, styles, limit=4, fill=False):
+                address = f"{local}@{guess_domain}"
                 # Уже найденный или отброшенный адрес из выгрузки догадкой не дублируем.
                 if address in contacts or address in in_file:
                     continue
@@ -286,6 +343,8 @@ async def process_record(
         "personal_count": sum(1 for c in rows if c["klass"] == "A"),
         "guessed_count": sum(1 for c in rows if c["klass"] == "guessed"),
         "verified_count": sum(1 for c in rows if c["status"] == "verified"),
+        "ready_count": ready_contacts(rows, catch_all=bool(catch_all)),
+        "domain_check": domain_checkability(rows),
         "note": "; ".join(notes),
         "site_state": "open" if found.pages_ok else (
             "closed" if "закрыт" in found.note else "dead" if found.note else "none"
@@ -384,7 +443,12 @@ async def _work(job_id: str) -> None:
         stages["check_kind"] = 1 if smtp_ok else 0
     save()
 
-    sem = asyncio.Semaphore(options.concurrency)
+    started = time.monotonic()
+    from server.enricher.verify import mx_stats
+
+    mx_stats.reset()
+    workers = max(1, min(15, int(options.concurrency or 10)))
+    sem = asyncio.Semaphore(workers)
 
     async def one(index: int, record: Record) -> None:
         nonlocal done
@@ -404,7 +468,12 @@ async def _work(job_id: str) -> None:
             state = company.get("site_state")
             if state in {"open", "closed", "dead"}:
                 stages[f"site_{state}"] = stages.get(f"site_{state}", 0) + 1
-            stages["verified_n"] = stages.get("verified_n", 0) + int(company.get("verified_count") or 0)
+            split = status_split(contacts)
+            stages["verified_n"] = stages.get("verified_n", 0) + split["verified"]
+            stages["catch_n"] = stages.get("catch_n", 0) + split["catch_all"]
+            stages["unknown_n"] = stages.get("unknown_n", 0) + split["unknown"]
+            stages["invalid_n"] = stages.get("invalid_n", 0) + split["invalid"]
+            stages["mx_n"] = stages.get("mx_n", 0) + split["mx_only"]
             note = company.get("note") or ""
             line = f"{done}/{total} · {label} · личных почт {company.get('personal_count', 0)}"
             if note:
@@ -416,13 +485,24 @@ async def _work(job_id: str) -> None:
 
     await asyncio.gather(*[one(i, r) for i, r in enumerate(records) if i not in finished])
 
+    split = status_split(list(db.iter_enrich_rows(job_id, "contacts")))
+    stages["verified_n"] = split["verified"]
+    stages["catch_n"] = split["catch_all"]
+    stages["unknown_n"] = split["unknown"]
+    stages["invalid_n"] = split["invalid"]
+    stages["mx_n"] = split["mx_only"]
+
     if remote and remote.stopped:
         logs.append(f"WARNING · {remote.stopped}")
-    if reoon and (reoon.used or reoon.cached):
+    if reoon:
         line = f"INFO · Reoon: запросов {reoon.used}, из кэша {reoon.cached}, кредитов потрачено ~{reoon.credits}"
         if reoon.stopped:
             line += f" ({reoon.stopped})"
         logs.append(line)
+    logs.append(f"INFO · MX: из кэша {mx_stats.cached}, запросов {mx_stats.looked}")
+    elapsed = max(1, int(time.monotonic() - started))
+    per_thousand = int(elapsed * 1000 / max(1, total))
+    logs.append(f"INFO · Время: {elapsed} сек на {total} компаний, ~{per_thousand} сек на 1000 (экстраполяция)")
     if hunter and hunter.used:
         logs.append(f"INFO · Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
     logs.append("INFO · Собираю файл…")

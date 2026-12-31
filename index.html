@@ -1507,8 +1507,7 @@
 
           <div class="enrich-checks">
             <label><input type="checkbox" id="enrich-use-site" checked><span>Использовать сайт из файла</span></label>
-            <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Два адреса на человека: имя.фамилия и буква.фамилия.</span></span></label>
-            <label><input type="checkbox" id="enrich-reoon-sbis"><span>Проверять личные адреса из СБИС (дорого)<span class="hint">Выключено: Reoon смотрит только подобранные и адреса с сайта, не все личные из выгрузки.</span></span></label>
+            <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Имя.фамилия, буква.фамилия и шаблон компании, если он виден в выгрузке.</span></span></label>
             <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint" id="enrich-smtp-hint">На Render порт 25 закрыт: без своего сервера проверки статус mx_ok (домен принимает почту).</span></span></label>
             <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
             <label><input type="checkbox" id="enrich-zenrows"><span>Не открылся сайт — пробовать через ZenRows<span class="hint" id="enrich-zenrows-hint">Платно: до 30 кредитов ZenRows на такую компанию.</span></span></label>
@@ -1516,9 +1515,9 @@
           </div>
 
           <div class="field enrich-revenue">
-            <label for="enrich-reoon-n">Проверять через Reoon не более N контактов на компанию</label>
-            <input type="number" id="enrich-reoon-n" min="1" max="20" value="5">
-            <p class="hint">Сначала подобранные адреса директора, потом остальные ЛПР по баллу.</p>
+            <label for="enrich-reoon-n">Проверять через Reoon не более N адресов директора на компанию</label>
+            <input type="number" id="enrich-reoon-n" min="1" max="2" value="2">
+            <p class="hint">Только подобранные адреса директора. Домены catch-all Reoon не проверяет повторно.</p>
             <label for="enrich-revenue">Выручка от, млн ₽</label>
             <input type="number" id="enrich-revenue" min="0" step="10" value="50">
             <p class="hint">0 — брать все компании.</p>

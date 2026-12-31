@@ -31,7 +31,7 @@ from server.config import HUNTER_API_KEY, HUNTER_LIMIT, REOON_API_KEY, REOON_LIM
 from server.db import db
 
 SMTP_TIMEOUT = 5
-MX_CACHE_DAYS = 1
+MX_CACHE_DAYS = 7
 SMTP_CACHE_DAYS = 7
 MX_MEMORY_SECONDS = 3600
 MX_HOSTS_TRIED = 2
@@ -54,6 +54,21 @@ NOTE_CATCH_ALL = "домен принимает любые адреса, про�
 
 _domain_locks: dict[str, asyncio.Lock] = {}
 _mx_memory: dict[str, tuple[float, str, list[str]]] = {}
+_reoon_next = 0.0
+REOON_INTERVAL = 0.5
+
+
+class MxStats:
+    def __init__(self) -> None:
+        self.cached = 0
+        self.looked = 0
+
+    def reset(self) -> None:
+        self.cached = 0
+        self.looked = 0
+
+
+mx_stats = MxStats()
 _hunter_next = 0.0
 _plain_dns_off_until = 0.0
 
@@ -146,11 +161,14 @@ def lookup_mx(domain: str) -> tuple[str, list[str]]:
     global _plain_dns_off_until
     hit = _mx_memory.get(domain)
     if hit and hit[0] > time.monotonic():
+        mx_stats.cached += 1
         return hit[1], hit[2]
-    cached = db.cache_get("mx", domain, MX_CACHE_DAYS)
+    cached = db.mx_get(domain, MX_CACHE_DAYS) or db.cache_get("mx", domain, MX_CACHE_DAYS)
     if cached:
         state, hosts = cached["state"], cached["hosts"]
+        mx_stats.cached += 1
     else:
+        mx_stats.looked += 1
         plain = time.monotonic() >= _plain_dns_off_until
         state, hosts = _mx_plain(domain) if plain else ("timeout", [])
         if state == "timeout":
@@ -161,6 +179,7 @@ def lookup_mx(domain: str) -> tuple[str, list[str]]:
                 logger.warning("Обычный DNS не отвечает на MX, спрашиваю через HTTPS")
         if state == "timeout":
             return state, hosts
+        db.mx_put(domain, state, hosts)
         db.cache_set("mx", domain, {"state": state, "hosts": hosts})
     _mx_memory[domain] = (time.monotonic() + MX_MEMORY_SECONDS, state, hosts)
     return state, hosts
@@ -232,6 +251,12 @@ def _verify_domain_sync(domain: str, addresses: list[str], use_smtp: bool) -> di
 
 async def _reoon_one(client: httpx.AsyncClient, address: str, budget: ReoonBudget) -> Verdict | None:
     """None — ответа нет или ключ не принят, оставляем прежний статус."""
+    global _reoon_next
+    now = time.monotonic()
+    slot = max(now, _reoon_next)
+    _reoon_next = slot + REOON_INTERVAL
+    if slot > now:
+        await asyncio.sleep(slot - now)
     try:
         resp = await client.get(REOON_URL, params={"email": address, "key": budget.key, "mode": "power"})
     except httpx.HTTPError as exc:
@@ -314,6 +339,10 @@ async def verify_addresses(
         )
         if cached:
             result[address] = (cached["status"], cached["note"])
+            # Старый общий кэш тоже ответ Reoon: второй прогон не должен снова платить.
+            if reoon and address in paid_set and cached["status"] in {"verified", "invalid", "risky", "unknown"}:
+                db.reoon_put(address, cached["status"], cached.get("note") or "")
+                reoon.cached += 1
         else:
             pending.setdefault(address.split("@")[1], []).append(address)
 
