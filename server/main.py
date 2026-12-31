@@ -44,7 +44,7 @@ from server.pipeline import (
 from server.enricher.api import router as enrich_router
 from server.enricher.jobs import resume_interrupted
 
-app = FastAPI(title="Сигнал-Скаут API", version="1.1")
+app = FastAPI(title="Сигнал Скаут API", version="1.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -648,7 +648,7 @@ def export_xlsx(
 
     wb = Workbook()
     ws = wb.active
-    ws.title = "Сигнал-Скаут"
+    ws.title = "Сигнал Скаут"
     ws.append(header)
     for row in data:
         ws.append(row)

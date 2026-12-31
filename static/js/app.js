@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-31-enrich-sheets";
+  const EXPECTED_BUILD_VERSION = "2026-12-31-brand-names";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -802,7 +802,7 @@
 
   function briefToText(data) {
     const lines = [
-      "Сигнал-Скаут — бриф",
+      "Сигнал Скаут — бриф",
       `Экспорт: ${new Date().toLocaleString("ru-RU")}`,
       "Формат: signal-scout-brief-txt v1",
       "",
@@ -845,7 +845,7 @@
     while (i < lines.length) {
       const line = lines[i];
       const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("Сигнал-Скаут")
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("Сигнал Скаут")
         || trimmed.startsWith("Экспорт:") || trimmed.startsWith("Формат:")) {
         i += 1;
         continue;
@@ -1446,7 +1446,7 @@
   function notifyDone(count) {
     if (!("Notification" in window)) return;
     if (Notification.permission === "granted") {
-      new Notification("Сигнал-Скаут", { body: `Сбор завершён! Найдено ${count} телефонов` });
+      new Notification("Сигнал Скаут", { body: `Сбор завершён! Найдено ${count} телефонов` });
     }
   }
 
