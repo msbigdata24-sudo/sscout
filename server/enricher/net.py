@@ -14,6 +14,9 @@ ATTEMPTS = 3
 BREAKER_FAILS = 3
 BREAKER_SECONDS = 600
 RETRY_CODES = {429, 500, 502, 503, 504}
+# Дальше этого страницу не читаем: по ссылке «Контакты» может лежать файл на десятки мегабайт.
+MAX_PAGE_BYTES = 1_500_000
+TEXT_KINDS = ("text/", "html", "xml", "json")
 
 
 class HostGate:
@@ -48,6 +51,20 @@ class HostGate:
 gate = HostGate()
 
 
+async def _get_text(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> tuple[int, str, str]:
+    """Только текстовые страницы и не больше MAX_PAGE_BYTES."""
+    async with client.stream("GET", url, headers=headers) as resp:
+        body = bytearray()
+        kind = resp.headers.get("content-type", "").lower()
+        if not kind or any(mark in kind for mark in TEXT_KINDS):
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) >= MAX_PAGE_BYTES:
+                    break
+        text = bytes(body[:MAX_PAGE_BYTES]).decode(resp.encoding or "utf-8", errors="replace")
+        return resp.status_code, text, str(resp.url)
+
+
 async def fetch(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> tuple[int, str, str]:
     """(код, страница, конечный адрес). Код 0 — сайт не ответил."""
     host = urlparse(url).netloc
@@ -57,7 +74,7 @@ async def fetch(client: httpx.AsyncClient, url: str, headers: dict[str, str]) ->
             break
         await gate.wait(host)
         try:
-            resp = await client.get(url, headers=headers)
+            got = await _get_text(client, url, headers)
         except (httpx.ConnectError, httpx.ConnectTimeout):
             # Сайта по этому адресу нет — повторять нечего.
             break
@@ -68,7 +85,7 @@ async def fetch(client: httpx.AsyncClient, url: str, headers: dict[str, str]) ->
             logger.warning("{}: {}", url, type(exc).__name__)
             break
         else:
-            status, text, final = resp.status_code, resp.text or "", str(resp.url)
+            status, text, final = got
             if status not in RETRY_CODES:
                 gate.ok(host)
                 break

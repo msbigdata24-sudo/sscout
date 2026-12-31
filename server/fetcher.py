@@ -7,6 +7,7 @@ from urllib.parse import quote, urlparse, urlunparse
 import httpx
 
 from server.config import FETCH_RETRIES, SCRAPINGBEE_API_KEY, SCRAPINGFISH_API_KEY, SITE_TIMEOUT, ZENROWS_API_KEY
+from server.tls import TLS
 
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -160,7 +161,7 @@ async def _direct_get(
     timeout: httpx.Timeout,
     method: str,
 ) -> tuple[str, str, int, str] | None:
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=verify) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=TLS if verify else False) as client:
         resp = await client.get(url, headers=_headers(url))
         return _page_ok(resp, method=method)
 
@@ -232,7 +233,7 @@ async def fetch_page(
                             continue
 
             if proxy_ready:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=TLS) as client:
                     got = await _via_proxy_apis(client, candidates)
                     if got:
                         return got
@@ -267,7 +268,7 @@ async def fetch_open_body(
 
     for attempt in range(1, 3):
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=TLS) as client:
                 resp = await client.get(url, headers=req_headers)
             last_code = resp.status_code
             body = resp.text or ""
@@ -285,7 +286,7 @@ async def fetch_open_body(
 
     if proxy_ready:
         try:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=TLS) as client:
                 got = await _via_proxy_apis(client, [url])
                 if got:
                     return got

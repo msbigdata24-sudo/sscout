@@ -18,6 +18,7 @@ from server.enricher.emails import clean_email
 from server.enricher.names import is_person_name
 from server.enricher.net import fetch, gate
 from server.fetcher import _headers, _via_zenrows
+from server.tls import TLS
 
 PAGE_PATHS = (
     "/rukovodstvo", "/about/rukovodstvo", "/team", "/management", "/leadership",
@@ -225,9 +226,10 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
     timeout = httpx.Timeout(page_timeout, connect=min(8.0, page_timeout))
     people: dict[str, SitePerson] = {}
 
-    def take(html: str) -> None:
+    async def take(html: str) -> None:
+        found = await asyncio.to_thread(extract_people, html)
         result.pages_ok += 1
-        for person in extract_people(html):
+        for person in found:
             known = people.get(person.fio.lower())
             if known is None:
                 people[person.fio.lower()] = person
@@ -244,7 +246,7 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
         if status and status < 400 and not _same_site(final, domain):
             result.note = "сайт ведёт на чужой адрес"
             return
-        blocked = _looks_blocked(status, html)
+        blocked = await asyncio.to_thread(_looks_blocked, status, html)
         # Сайт не ответил серверу: из России через прокси он может открыться. Это платно, только по галочке.
         dead = not blocked and (not status or status >= 500)
         if ZENROWS_API_KEY and (blocked or (dead and proxy_dead)):
@@ -260,14 +262,14 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
             return
 
         base = final if status and status < 400 else root
-        links = [] if blocked else _extra_links(html, base)
+        links = [] if blocked else await asyncio.to_thread(_extra_links, html, base)
         urls = list(dict.fromkeys(links + [urljoin(base, p) for p in PAGE_PATHS]))
 
         if result.used_proxy:
             no_credits = False
             queue = [root]
             seen: set[str] = set()
-            async with httpx.AsyncClient(timeout=httpx.Timeout(40)) as proxy:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(40), verify=TLS) as proxy:
                 while queue and len(seen) < MAX_PROXY_PAGES:
                     url = queue.pop(0)
                     if url in seen:
@@ -279,13 +281,14 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
                         # 402 у ZenRows — кончились кредиты или достигнут лимит ключа.
                         no_credits = True
                         break
-                    if not page or _looks_blocked(code or 200, page):
+                    if not page or await asyncio.to_thread(_looks_blocked, code or 200, page):
                         if url == root and dead:
                             break
                         continue
-                    take(page)
+                    await take(page)
                     if url == root:
-                        more = _extra_links(page, url) + [urljoin(root, path) for path in PROXY_PATHS]
+                        links_here = await asyncio.to_thread(_extra_links, page, url)
+                        more = links_here + [urljoin(root, path) for path in PROXY_PATHS]
                         queue.extend(item for item in more if item not in seen)
             if result.pages_ok:
                 result.note = "сайт открыт через ZenRows"
@@ -299,7 +302,7 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
             return
 
         if status < 400:
-            take(html)
+            await take(html)
         for url in urls:
             if result.pages_ok >= MAX_PAGES:
                 break
@@ -308,7 +311,7 @@ async def _crawl(domain: str, result: SiteResult, page_timeout: float, proxy_dea
                 break
             code, page, _final = await _direct(client, url)
             if page and code < 400:
-                take(page)
+                await take(page)
 
 
 async def find_people(domain: str, page_timeout: float = PAGE_TIMEOUT, proxy_dead: bool = False) -> SiteResult:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from collections.abc import Iterable
@@ -87,7 +88,7 @@ def _overrides(raw: str) -> dict[str, str]:
 
 @router.post("/preview")
 async def enrich_preview(file: UploadFile = File(...)):
-    result = preview_file(await _read_upload(file), file.filename or "")
+    result = await asyncio.to_thread(preview_file, await _read_upload(file), file.filename or "")
     if result.get("error"):
         raise HTTPException(400, result["error"])
     return result
@@ -114,8 +115,8 @@ async def enrich_start(
     records: list[Record] = []
     warnings: list[str] = []
     if file is not None and file.filename:
-        records, warnings = parse_file(
-            await _read_upload(file), file.filename, limit=limit, overrides=_overrides(mapping)
+        records, warnings = await asyncio.to_thread(
+            parse_file, await _read_upload(file), file.filename, limit=limit, overrides=_overrides(mapping)
         )
     elif inns.strip():
         found, warnings = parse_inn_list(inns, limit=limit)

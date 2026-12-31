@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
 # Меняется при каждом значимом релизе — проверка, что Render подтянул новый код.
-BUILD_VERSION = "2026-12-31-enrich-status-lite"
+BUILD_VERSION = "2026-12-31-enrich-nostall"
 
 ENRICH_STATUS_PREVIEW_COMPANIES_RUNNING = max(10, int(os.getenv("ENRICH_STATUS_PREVIEW_COMPANIES_RUNNING", "40")))
 ENRICH_STATUS_PREVIEW_COMPANIES_DONE = max(20, int(os.getenv("ENRICH_STATUS_PREVIEW_COMPANIES_DONE", "80")))

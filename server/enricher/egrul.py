@@ -152,7 +152,7 @@ async def fetch_dadata(inn: str) -> Company:
     last_error = ""
     for attempt in range(1, 4):
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(timeout=timeout, verify=TLS) as client:
                 resp = await client.post(
                     DADATA_URL,
                     headers=_dadata_headers(),
@@ -219,7 +219,7 @@ async def fetch_egrul_nalog(inn: str) -> Company:
         "Referer": "https://egrul.nalog.ru/index.html",
     }
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers, verify=TLS) as client:
             posted = await client.post(EGRUL_SEARCH, data={"query": inn})
             if posted.status_code >= 400:
                 return Company(inn=inn, error=f"ЕГРЮЛ HTTP {posted.status_code}")
@@ -307,7 +307,7 @@ async def fetch_rusprofile(inn: str) -> Company:
     if link:
         page_url = link if link.startswith("http") else f"https://www.rusprofile.ru{link}"
         html, _final, _code, _method = await fetch_page(page_url, delay_ms=0)
-        site = _site_from_rusprofile_html(html)
+        site = await asyncio.to_thread(_site_from_rusprofile_html, html)
         if site:
             company.website = site
     return company
@@ -381,6 +381,11 @@ async def fetch_checko(inn: str) -> Company:
         detail = method[6:] if method.startswith("error:") else (f"HTTP {code}" if code else "нет ответа")
         return Company(inn=inn, error=f"Checko {detail}")
 
+    return await asyncio.to_thread(_parse_checko, inn, html)
+
+
+def _parse_checko(inn: str, html: str) -> Company:
+    """Разбор карточки. Долгий на больших страницах, поэтому идёт в отдельном потоке."""
     soup = BeautifulSoup(html, "html.parser")
     title = (soup.title.string or "") if soup.title else ""
     name = _checko_name(title, inn, soup)
