@@ -485,7 +485,7 @@ async def _work(job_id: str) -> None:
 
     await asyncio.gather(*[one(i, r) for i, r in enumerate(records) if i not in finished])
 
-    split = status_split(list(db.iter_enrich_rows(job_id, "contacts")))
+    split = status_split(db.iter_enrich_rows(job_id, "contacts"))
     stages["verified_n"] = split["verified"]
     stages["catch_n"] = split["catch_all"]
     stages["unknown_n"] = split["unknown"]

@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-31-brand-names";
+  const EXPECTED_BUILD_VERSION = "2026-12-31-enrich-status-lite";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2711,7 +2711,7 @@
     enrichJobId = jobId;
     localStorage.setItem(ENRICH_JOB_KEY, jobId);
     finishEnrichPolling();
-    enrichPollTimer = setInterval(() => pollEnrichJob().catch(() => {}), 2000);
+    enrichPollTimer = setInterval(() => pollEnrichJob().catch(() => {}), 3000);
     await pollEnrichJob();
   }
 

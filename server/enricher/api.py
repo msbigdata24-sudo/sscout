@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import json
-from itertools import islice
+from collections.abc import Iterable
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -11,6 +11,10 @@ from server.config import (
     ENRICH_CONCURRENCY,
     ENRICH_DIR,
     ENRICH_MAX_INNS,
+    ENRICH_STATUS_CONTACT_RETURN,
+    ENRICH_STATUS_CONTACT_SCAN,
+    ENRICH_STATUS_PREVIEW_COMPANIES_DONE,
+    ENRICH_STATUS_PREVIEW_COMPANIES_RUNNING,
     HUNTER_API_KEY,
     HUNTER_LIMIT,
     REOON_API_KEY,
@@ -27,6 +31,37 @@ from server.enricher.sbis import UI_FIELDS, Record, parse_file, preview_file
 router = APIRouter(prefix="/api/enrich", tags=["enrich"])
 
 MAX_FILE_BYTES = 15_000_000
+
+
+def _preview_contacts(source: Iterable[dict], only: str) -> list[dict]:
+    """Личные адреса для таблицы на экране, без общих ящиков."""
+    people: list[dict] = []
+    cap = ENRICH_STATUS_CONTACT_RETURN
+    scan = ENRICH_STATUS_CONTACT_SCAN
+    for row in source:
+        if row.get("klass") == "B":
+            continue
+        if only and row.get("status") != only:
+            continue
+        people.append(row)
+        if only and len(people) >= cap:
+            break
+        if not only and len(people) >= scan:
+            break
+    if only:
+        return people[:cap]
+    ranked = screen_top(people)
+    return ranked[:cap]
+
+
+def _status_preview(job_id: str, status: str, only: str) -> tuple[list[dict], list[dict]]:
+    running = status in {"running", "pending"}
+    if running:
+        companies, contacts = db.enrich_preview_tail(job_id, ENRICH_STATUS_PREVIEW_COMPANIES_RUNNING)
+        return companies, _preview_contacts(contacts, only)
+    companies = db.enrich_companies_head(job_id, ENRICH_STATUS_PREVIEW_COMPANIES_DONE)
+    scanned = db.iter_enrich_contacts_capped(job_id, ENRICH_STATUS_CONTACT_SCAN)
+    return companies, _preview_contacts(scanned, only)
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -132,14 +167,7 @@ def enrich_status(job_id: str, only: str = Query(default="")):
     done = job["done"]
     status = job["status"] or "pending"
     ready = status in {"done", "stopped"} and bool(job.get("output_path"))
-    # На экран — только начало таблиц, полные данные в файле.
-    companies = list(islice(db.iter_enrich_rows(job_id, "company"), 100))
-    # Без фильтра — топ LPR на компанию. С фильтром — начало полного списка.
-    people = [
-        c for c in db.iter_enrich_rows(job_id, "contacts")
-        if c.get("klass") != "B" and (not only or c.get("status") == only)
-    ]
-    contacts = people[:200] if only else screen_top(people)
+    companies, contacts = _status_preview(job_id, status, only)
     return {
         "id": job_id,
         "status": status,

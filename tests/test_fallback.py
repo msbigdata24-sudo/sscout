@@ -93,6 +93,22 @@ def test_guess_skips_address_that_is_already_in_the_file():
     assert [c["source"] for c in contacts if c["email"] == taken] == ["sbis"]
 
 
+def test_status_preview_while_running_uses_tail_not_whole_job():
+    job_id = uuid.uuid4().hex[:12]
+    db.create_enrich_job(job_id, inns=[str(i) for i in range(60)], warnings=[], input_data={})
+    db.update_enrich_job(job_id, status="running", done=60)
+    for i in range(60):
+        db.add_enrich_row(
+            job_id, i, {"name": f"C{i}"},
+            [{"inn": str(i), "email": f"u{i}@firma.ru", "klass": "A", "source": "sbis", "status": "mx_ok"}],
+            [],
+        )
+    body = api.enrich_status(job_id, only="")
+    assert len(body["companies"]) == 40
+    assert body["companies"][0]["name"] == "C20"
+    assert body["companies"][-1]["name"] == "C59"
+
+
 def test_status_filter_looks_through_all_rows_not_first_200():
     job_id = uuid.uuid4().hex[:12]
     db.create_enrich_job(job_id, inns=["1"], warnings=[], input_data={})

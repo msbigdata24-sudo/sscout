@@ -442,6 +442,35 @@ class Database:
                     yield from value
             last = rows[-1]["idx"]
 
+    def enrich_companies_head(self, job_id: str, limit: int) -> list[dict[str, Any]]:
+        rows = self._query(
+            "SELECT company_json FROM enrich_rows WHERE job_id = ? ORDER BY idx LIMIT ?",
+            (job_id, limit),
+        )
+        return [json.loads(row["company_json"]) for row in rows]
+
+    def enrich_preview_tail(self, job_id: str, company_limit: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Последние company_limit компаний в порядке обработки и их контакты — для лёгкого превью."""
+        rows = self._query(
+            "SELECT company_json, contacts_json FROM enrich_rows WHERE job_id = ? ORDER BY idx DESC LIMIT ?",
+            (job_id, company_limit),
+        )
+        companies: list[dict[str, Any]] = []
+        contacts: list[dict[str, Any]] = []
+        for row in reversed(rows):
+            companies.append(json.loads(row["company_json"]))
+            contacts.extend(json.loads(row["contacts_json"]))
+        return companies, contacts
+
+    def iter_enrich_contacts_capped(self, job_id: str, max_contacts: int | None = None):
+        """Контакты по компаниям по порядку, с потолком — для фильтра статуса без полной выгрузки."""
+        yielded = 0
+        for contact in self.iter_enrich_rows(job_id, "contacts"):
+            yield contact
+            yielded += 1
+            if max_contacts is not None and yielded >= max_contacts:
+                return
+
     def unfinished_enrich_jobs(self) -> list[tuple[str, int]]:
         rows = self._query("SELECT id, resumes FROM enrich_jobs WHERE status IN ('pending', 'running')")
         return [(row["id"], int(row["resumes"] or 0)) for row in rows]
