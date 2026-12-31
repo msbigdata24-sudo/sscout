@@ -75,7 +75,7 @@
   let startingRun = false;
   const PAGE_SIZE = 50;
   const DEPLOY_VERSION_KEY = "signal-scout-deploy-version";
-  const EXPECTED_BUILD_VERSION = "2026-12-30-enrich-scale";
+  const EXPECTED_BUILD_VERSION = "2026-12-31-enrich-lpr10";
   const ADMIN_TOKEN_KEY = "signal-scout-admin-token-v1";
   let adminConfigured = false;
   let isAdminSession = false;
@@ -2620,7 +2620,7 @@
     }
     wrap.hidden = false;
     if (summary && counts) {
-      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Домен принимает: ${counts.mx_ok}. Отброшенных: ${counts.rejected}. На экране три лучших на компанию, полный список — в файле.`;
+      summary.textContent = `Личных адресов: ${counts.personal}. Подобранных: ${counts.guessed}. Общих: ${counts.general}. Подтверждённых: ${counts.verified}. Домен принимает: ${counts.mx_ok}. Отброшенных: ${counts.rejected}. На экране десять лучших на компанию; в файле — лист «ЛПР (топ)» и полные листы.`;
     }
     const cell = (value) => `<td>${enrichEscape(value || "—")}</td>`;
     const manager = (note) => String(note || "").split("; ").find((part) => part.startsWith("УК:")) || "";

@@ -30,6 +30,7 @@ COMPANY_COLUMNS = (
     ("revenue_text", "Выручка", 16), ("note", "Примечание", 78),
 )
 TOP_COLUMNS = (("score", "Балл", 8),) + CONTACT_COLUMNS
+LPR_TOP_PER_COMPANY = 10
 REJECTED_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("email", "Email", 40), ("klass", "Класс", 9),
     ("reason", "Почему не взят", 52),
@@ -104,27 +105,33 @@ def is_lpr_row(row: dict[str, Any]) -> bool:
     return row.get("source") in {"sbis", "guessed", "site", "hh"} or bool(row.get("position"))
 
 
-def top_lpr(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Полный список по баллу вниз. Обрезка — только на экране."""
+def _rank_lpr(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ranked = []
     for row in contacts:
         if is_lpr_row(row):
             ranked.append({**row, "score": lpr_score(row)})
-    ranked.sort(key=lambda row: (-int(row["score"]), str(row.get("company") or ""), row.get("email") or ""))
+    ranked.sort(
+        key=lambda row: (-int(row["score"]), str(row.get("company") or ""), row.get("email") or "")
+    )
     return ranked
 
 
-def screen_top(contacts: list[dict[str, Any]], per_company: int = 3) -> list[dict[str, Any]]:
-    """На экране три лучших адреса каждой компании."""
+def top_lpr(contacts: list[dict[str, Any]], per_company: int = LPR_TOP_PER_COMPANY) -> list[dict[str, Any]]:
+    """Лист «ЛПР (топ)»: до per_company лучших на компанию, по баллу вниз."""
     seen: dict[str, int] = {}
     out: list[dict[str, Any]] = []
-    for row in top_lpr(contacts):
+    for row in _rank_lpr(contacts):
         key = str(row.get("inn") or row.get("company") or "")
         if seen.get(key, 0) >= per_company:
             continue
         seen[key] = seen.get(key, 0) + 1
         out.append(row)
     return out
+
+
+def screen_top(contacts: list[dict[str, Any]], per_company: int = LPR_TOP_PER_COMPANY) -> list[dict[str, Any]]:
+    """На экране — те же топ-per_company на компанию, что и в Excel."""
+    return top_lpr(contacts, per_company)
 
 
 def domain_checkability(rows: list[dict[str, Any]]) -> str:

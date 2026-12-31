@@ -134,12 +134,12 @@ def enrich_status(job_id: str, only: str = Query(default="")):
     ready = status in {"done", "stopped"} and bool(job.get("output_path"))
     # На экран — только начало таблиц, полные данные в файле.
     companies = list(islice(db.iter_enrich_rows(job_id, "company"), 100))
-    # Без фильтра — три лучших на компанию. С фильтром — начало полного списка.
+    # Без фильтра — топ LPR на компанию. С фильтром — начало полного списка.
     people = [
         c for c in db.iter_enrich_rows(job_id, "contacts")
         if c.get("klass") != "B" and (not only or c.get("status") == only)
     ]
-    contacts = people[:200] if only else screen_top(people, 3)
+    contacts = people[:200] if only else screen_top(people)
     return {
         "id": job_id,
         "status": status,

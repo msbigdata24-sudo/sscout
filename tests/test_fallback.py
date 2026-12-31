@@ -102,7 +102,7 @@ def test_status_filter_looks_through_all_rows_not_first_200():
     ]
     rows.append({"inn": "1", "email": "bad@firma.ru", "klass": "A", "source": "sbis", "status": "invalid"})
     db.add_enrich_row(job_id, 0, {"name": "Компания"}, rows, [])
-    assert len(api.enrich_status(job_id, only="")["contacts"]) == 3
+    assert len(api.enrich_status(job_id, only="")["contacts"]) == 10
     assert [c["email"] for c in api.enrich_status(job_id, only="invalid")["contacts"]] == ["bad@firma.ru"]
 
 
@@ -189,17 +189,23 @@ def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
     assert lpr_score(yaskin) == 20
     assert lpr_score(sbis_person) == 45
     assert lpr_score(sales) == 65
-    top = top_lpr([general, yaskin, gorban, sbis_person, sales])
+    top = top_lpr([general, yaskin, gorban, sbis_person, sales], per_company=100)
     assert general["email"] not in [row["email"] for row in top]
     order = [row["email"] for row in top]
     assert order.index(sales["email"]) < order.index(gorban["email"]) < order.index(sbis_person["email"]) < order.index(yaskin["email"])
     assert catch_all_company_note([yaskin]) == CATCH_ALL_COMPANY
     assert catch_all_company_note([gorban]) == ""
-    shown = screen_top([sbis_person, yaskin] + [
+    pool = [sbis_person, yaskin] + [
         {"inn": "8608048498", "klass": "A", "source": "sbis", "email": f"a{i}@lukoil.com", "status": "mx_ok"}
         for i in range(4)
-    ])
+    ]
+    shown = screen_top(pool, per_company=3)
     assert len(shown) == 3
+    wide = screen_top(pool + [
+        {"inn": "8608048498", "klass": "A", "source": "sbis", "email": f"b{i}@lukoil.com", "status": "mx_ok"}
+        for i in range(12)
+    ])
+    assert len(wide) == 10
     assert all(row["score"] == 45 for row in shown)
     assert yaskin["email"] not in [row["email"] for row in shown]
 
