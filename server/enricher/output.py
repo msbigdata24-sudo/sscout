@@ -38,6 +38,34 @@ REJECTED_COLUMNS = (
 
 Rows = Iterable[dict[str, Any]]
 
+_EXCEL_FORBIDDEN = "\\/?*[]:"
+
+
+def safe_sheet_name(name: str, count: int, disambiguator: str = "") -> str:
+    """Имя листа: база + число строк (без заголовка), ≤31 символ, без запрещённых знаков Excel."""
+    base = name
+    for ch in _EXCEL_FORBIDDEN:
+        base = base.replace(ch, "_")
+    num_str = str(count)
+    tail = f" {num_str}{disambiguator}"
+    if len(base) + len(tail) <= 31:
+        return base + tail
+    max_base = 31 - len(tail)
+    if max_base < 1:
+        return (base + tail)[:31]
+    return base[:max_base].rstrip() + tail
+
+
+def _pick_sheet_title(base: str, count: int, used: set[str]) -> str:
+    n = 0
+    while True:
+        disambiguator = "" if n == 0 else f"_{n}"
+        title = safe_sheet_name(base, count, disambiguator)
+        if title not in used:
+            used.add(title)
+            return title
+        n += 1
+
 
 def _value(row: dict[str, Any], key: str) -> Any:
     value = row.get(key)
@@ -201,16 +229,26 @@ def catch_all_company_note(rows: list[dict[str, Any]]) -> str:
 def write_xlsx(
     target: Path | io.BytesIO, companies: Rows, contacts: Rows, rejected: Rows, *, top_only: bool = False
 ) -> None:
-    # Список короткий, его можно собрать в памяти. Полные листы по-прежнему пишутся потоком.
     rows = list(contacts)
+    used_titles: set[str] = set()
+    top_rows = top_lpr(rows)
     wb = Workbook(write_only=True)
-    _write_sheet(wb, "ЛПР (топ)", TOP_COLUMNS, top_lpr(rows))
+    _write_sheet(wb, _pick_sheet_title("ЛПР (топ)", len(top_rows), used_titles), TOP_COLUMNS, top_rows)
     if not top_only:
-        # Общие ящики — отдельный лист, в «Контактах» их больше нет.
-        _write_sheet(wb, "Контакты", CONTACT_COLUMNS, (row for row in rows if row.get("klass") != "B"))
-        _write_sheet(wb, "Общие адреса", CONTACT_COLUMNS, (row for row in rows if row.get("klass") == "B"))
-        _write_sheet(wb, "Компании", COMPANY_COLUMNS, companies)
-        _write_sheet(wb, "Отброшенные", REJECTED_COLUMNS, rejected)
+        personal = [row for row in rows if row.get("klass") != "B"]
+        general = [row for row in rows if row.get("klass") == "B"]
+        company_list = list(companies)
+        rejected_list = list(rejected)
+        _write_sheet(
+            wb, _pick_sheet_title("Контакты", len(personal), used_titles), CONTACT_COLUMNS, personal
+        )
+        _write_sheet(wb, _pick_sheet_title("Общие", len(general), used_titles), CONTACT_COLUMNS, general)
+        _write_sheet(
+            wb, _pick_sheet_title("Компании", len(company_list), used_titles), COMPANY_COLUMNS, company_list
+        )
+        _write_sheet(
+            wb, _pick_sheet_title("Отброшено", len(rejected_list), used_titles), REJECTED_COLUMNS, rejected_list
+        )
     wb.save(target)
 
 

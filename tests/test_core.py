@@ -138,9 +138,9 @@ def test_pipeline_without_network(monkeypatch, tmp_path):
     buf = io.BytesIO()
     write_xlsx(buf, [company], contacts, rejected)
     book = load_workbook(buf)
-    assert book.sheetnames == ["ЛПР (топ)", "Контакты", "Общие адреса", "Компании", "Отброшенные"]
-    contacts_emails = [row[4].value for row in book["Контакты"].iter_rows(min_row=2)]
-    general_emails = [row[4].value for row in book["Общие адреса"].iter_rows(min_row=2)]
+    assert book.sheetnames == ["ЛПР (топ) 3", "Контакты 3", "Общие 1", "Компании 1", "Отброшено 1"]
+    contacts_emails = [row[4].value for row in book["Контакты 3"].iter_rows(min_row=2)]
+    general_emails = [row[4].value for row in book["Общие 1"].iter_rows(min_row=2)]
     assert "info@romashka.ru" not in contacts_emails
     assert "info@romashka.ru" in general_emails
     write_csv(tmp_path / "a.csv", contacts)

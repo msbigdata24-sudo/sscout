@@ -298,7 +298,21 @@ def test_top_only_workbook_has_one_sheet():
     buf = io.BytesIO()
     write_xlsx(buf, [], [{"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "guessed",
                           "email": "dir@firma.ru", "status": "mx_ok"}], [], top_only=True)
-    assert load_workbook(buf).sheetnames == ["ЛПР (топ)"]
+    assert load_workbook(buf).sheetnames == ["ЛПР (топ) 1"]
+
+
+def test_safe_sheet_name_rules_and_unique_titles():
+    from server.enricher.output import _pick_sheet_title, safe_sheet_name
+
+    assert safe_sheet_name("ЛПР (топ)", 273) == "ЛПР (топ) 273"
+    assert safe_sheet_name("Общие", 259) == "Общие 259"
+    assert len(safe_sheet_name("Компании", 1000)) <= 31
+    assert safe_sheet_name(r"a\b:c", 5) == "a_b_c 5"
+    long = safe_sheet_name("Очень длинное название листа в экселе", 1234)
+    assert len(long) <= 31 and long.endswith("1234")
+    used: set[str] = set()
+    assert _pick_sheet_title("ЛПР (топ)", 0, used) == "ЛПР (топ) 0"
+    assert _pick_sheet_title("ЛПР (топ)", 0, used) == "ЛПР (топ) 0_1"
 
 
 def test_ready_contacts_skip_guessed_on_catch_all():
