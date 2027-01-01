@@ -39,7 +39,19 @@ from server.enricher.output import (
     write_xlsx,
 )
 from server.enricher.remote import RemoteVerifier
-from server.enricher.sbis import Record, clean_phones, company_sites, format_money, main_phone, money_mln
+from server.enricher.person_local import branch_company_note
+from server.enricher.output import count_personal_corporate, enrich_row_identity
+from server.enricher.sbis import (
+    Record,
+    company_phone_text,
+    company_sites,
+    format_money,
+    foundation_year_from_ogrn,
+    jubilee_years_2027,
+    money_mln,
+    passes_jubilee_filter,
+    phone_export,
+)
 from server.enricher.verify import HunterBudget, ReoonBudget, smtp_port_open, verify_addresses
 from server.enricher.website import SiteResult, find_people
 
@@ -62,6 +74,7 @@ class Options:
     http_timeout: float = 10.0
     reoon_n: int = 2
     reoon_sbis: bool = False
+    jubilee_2027: bool = False
 
 
 def _company_tokens(company_name: str) -> set[str]:
@@ -116,16 +129,20 @@ def mail_fallback_hosts(emails: list[Email], tried: list[str], company_name: str
 
 
 def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bool = False) -> set[str]:
-    """Не больше двух подобранных адресов директора. Личные из выгрузки и сайт не трогаем."""
+    """Reoon: до двух подобранных директоров; опционально до трёх личных mx_ok из СБИС."""
+    from server.enricher.output import lpr_score
+    from server.enricher.person_local import is_person_local
+
     cap = max(1, min(2, int(limit or 2)))
     directors: list[dict[str, Any]] = []
     for row in contacts.values():
         domain = (row.get("email") or "").split("@")[-1]
         if is_public_mail(domain):
             continue
-        if row.get("klass") == "guessed" and "директор" in str(row.get("note") or "").lower():
+        if row.get("klass") == "guessed" and (
+            "имя из" in str(row.get("note") or "").lower() or row.get("position") == "Руководитель"
+        ):
             directors.append(row)
-    # Шаблон компании без точки обычно короче и ближе к живым адресам выгрузки.
     directors.sort(key=lambda row: (("." in (row.get("email") or "").split("@")[0]), row.get("email") or ""))
     picked: list[str] = []
     for row in directors:
@@ -134,6 +151,20 @@ def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bo
             picked.append(email)
         if len(picked) >= cap:
             break
+    if include_sbis:
+        sbis_rows = [
+            row
+            for row in contacts.values()
+            if row.get("klass") == "A"
+            and row.get("status") == "mx_ok"
+            and not is_public_mail((row.get("email") or "").split("@")[-1])
+            and ((row.get("fio") or "").strip() or is_person_local((row.get("email") or "").split("@")[0]))
+        ]
+        sbis_rows.sort(key=lambda row: (-lpr_score(row), row.get("email") or ""))
+        for row in sbis_rows[:3]:
+            email = row.get("email") or ""
+            if email and email not in picked:
+                picked.append(email)
     return set(picked)
 
 
@@ -157,9 +188,15 @@ def filter_by_revenue(records: list[Record], min_mln: float) -> tuple[list[Recor
     return kept, len(records) - len(kept)
 
 
+def filter_by_jubilee(records: list[Record], enabled: bool) -> tuple[list[Record], int]:
+    if not enabled:
+        return records, 0
+    kept = [r for r in records if passes_jubilee_filter(r.ogrn)]
+    return kept, len(records) - len(kept)
+
+
 def _digits_phone(raw: str) -> str:
-    got = clean_phones(raw)
-    return got[0][0] if got else ""
+    return phone_export(raw) if (raw or "").strip() else ""
 
 
 async def process_record(
@@ -174,6 +211,9 @@ async def process_record(
         company_sites(record.sites_raw, name=name, emails_raw=record.emails_raw) if options.use_file_site else []
     )
     emails = classify_emails(record.emails_raw, site_domains=sites, company_name=name)
+    branch_note = branch_company_note(emails)
+    if branch_note:
+        notes.append(branch_note)
 
     # Карточка из открытых реестров — только когда файл не дал сайта или директора.
     no_domain = not sites and not mail_domain(emails)
@@ -223,19 +263,23 @@ async def process_record(
     crawl_domain = site or ("" if is_public_mail(domain) else domain)
     stage("site")
 
-    company_phone = main_phone(clean_phones(record.phones_raw))
+    company_phone = company_phone_text(record.phones_raw)
     title = name or record.inn or record.key
     contacts: dict[str, dict[str, Any]] = {}
 
     def add(address: str, *, klass: str, source: str, fio: str = "", position: str = "", phone: str = "", note: str = ""):
+        ph = phone or company_phone
         contacts[address] = {
             "inn": record.inn, "company": title, "fio": fio, "position": position, "email": address,
-            "klass": klass, "status": "", "phone": phone or company_phone, "source": source, "note": note,
+            "klass": klass, "status": "", "phone": ph, "source": source, "note": note,
         }
 
     for email in emails:
         if email.klass == "A":
-            add(email.address, klass="A", source="sbis", fio=name_from_local(email.local), note=email.note)
+            fio = name_from_local(email.local)
+            src = "email" if fio else "sbis"
+            note = email.note or "email из выгрузки СБИС"
+            add(email.address, klass="A", source=src, fio=fio, note=note)
         elif email.klass == "B":
             add(email.address, klass="B", source="sbis", note=email.note)
 
@@ -246,26 +290,32 @@ async def process_record(
             checked = classify_emails(person.email, site_domains=sites or [crawl_domain], company_name=name)
             if not checked or checked[0].klass not in "AB":
                 continue
-            add(person.email, klass=checked[0].klass, source="site")
+            add(person.email, klass=checked[0].klass, source="site", note="email с сайта")
+        site_phone = _digits_phone(person.phone)
         contacts[person.email].update(
-            fio=person.fio, position=person.position, phone=_digits_phone(person.phone) or company_phone
+            fio=person.fio,
+            position=person.position,
+            phone=site_phone or company_phone,
+            note=contacts[person.email].get("note") or "email с сайта",
         )
 
-    targets: list[tuple[str, str, str]] = []
+    targets: list[tuple[str, str, str, str]] = []
     if director:
         mine = [a for a, c in contacts.items() if c["klass"] == "A" and local_matches_person(a.split("@")[0], director)]
         public = [e for e in emails if e.klass == "C" and local_matches_person(e.local, director)]
         for address in mine:
-            contacts[address].update(fio=director, position="Руководитель", note="директор: почта найдена в выгрузке")
+            contacts[address].update(
+                fio=director, position="Руководитель", source="sbis", note="email найден в выгрузке"
+            )
         if mine:
             notes.append("директор: почта найдена в выгрузке")
         else:
-            targets.append((director, "Руководитель", "директор: адрес подобран по шаблону"))
+            targets.append((director, "Руководитель", "email по шаблону (имя из СБИС)", "sbis"))
             if public:
                 notes.append("у директора есть только личный ящик, в ЛПР не берём")
     for person in found.people:
         if not person.email and person.fio.split()[0] != (director.split() or [""])[0]:
-            targets.append((person.fio, person.position, "сотрудник с сайта: адрес подобран по шаблону"))
+            targets.append((person.fio, person.position, "email по шаблону (имя с сайта)", "site"))
 
     guesses: dict[str, list[str]] = {}
     skip_guess = "домен не определён, guessed пропущен" in notes
@@ -281,14 +331,12 @@ async def process_record(
         for style in company_styles(emails) + ["first.last", "f.last"]:
             if style not in styles:
                 styles.append(style)
-        for fio, position, note in targets[:6]:
-            # Шаблон компании, если он виден в выгрузке, плюс имя.фамилия и буква.фамилия.
-            for local in guess_locals(fio, styles, limit=4, fill=False):
+        for fio, position, note, name_src in targets[:6]:
+            for local in guess_locals(fio, ["first.last", "f.last"], limit=2, fill=False):
                 address = f"{local}@{guess_domain}"
-                # Уже найденный или отброшенный адрес из выгрузки догадкой не дублируем.
                 if address in contacts or address in in_file:
                     continue
-                add(address, klass="guessed", source="guessed", fio=fio, position=position, note=note)
+                add(address, klass="guessed", source=name_src, fio=fio, position=position, note=note)
                 guesses.setdefault(fio, []).append(address)
 
     rejected = [
@@ -327,6 +375,8 @@ async def process_record(
     stage("check")
 
     rows = list(contacts.values())
+    for row in rows:
+        enrich_row_identity(row)
     catch_all = catch_all_company_note(rows)
     if catch_all and catch_all not in notes:
         notes.append(catch_all)
@@ -340,7 +390,9 @@ async def process_record(
         "director": director,
         "general_email": pick_general(emails) or next((c["email"] for c in rows if c["klass"] == "B"), ""),
         "phone": company_phone,
-        "personal_count": sum(1 for c in rows if c["klass"] == "A"),
+        "foundation_year": foundation_year_from_ogrn(record.ogrn) or "",
+        "jubilee_2027": jubilee_years_2027(record.ogrn) or "",
+        "personal_count": count_personal_corporate(rows),
         "guessed_count": sum(1 for c in rows if c["klass"] == "guessed"),
         "verified_count": sum(1 for c in rows if c["status"] == "verified"),
         "ready_count": ready_contacts(rows, catch_all=bool(catch_all)),
@@ -547,6 +599,9 @@ def start_job(records: list[Record], *, options: Options, warnings: list[str] | 
     records, skipped = filter_by_revenue(records, options.min_revenue_mln)
     if skipped:
         warnings.append(f"Пропущено по выручке меньше {options.min_revenue_mln:g} млн ₽: {skipped}")
+    records, jub_skip = filter_by_jubilee(records, options.jubilee_2027)
+    if jub_skip:
+        warnings.append(f"Пропущено по юбилею 2027 (не 10/15/20/25/30/35/40/50 лет): {jub_skip}")
     if not records:
         raise ValueError(warnings[-1] if warnings else "Нет компаний для обработки")
     job_id = uuid.uuid4().hex[:12]

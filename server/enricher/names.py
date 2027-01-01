@@ -172,17 +172,27 @@ def local_style(local: str) -> str:
 
 
 def name_from_local(local: str) -> str:
-    """Фамилия и имя латиницей, только когда имя в адресе узнаётся. Иначе пусто."""
+    """ФИО из локальной части: daria.aksenova, irina_pl, a.frolova, yanushevskaya_av."""
     cleaned = re.sub(r"\d+$", "", (local or "").lower())
-    tokens = [t for t in re.split(r"[._-]+", cleaned) if t]
-    if len(tokens) < 2 or not all(t.isalpha() for t in tokens):
+    tokens = [t for t in re.split(r"[._\-+]+", cleaned) if t and t.isalpha()]
+    if len(tokens) < 2:
         return ""
     head, tail = tokens[0], tokens[-1]
     middle = "".join(f" {t.upper()}." for t in tokens[1:-1] if len(t) <= 2)
+
+    def title_word(w: str) -> str:
+        return w.capitalize() if len(w) > 2 else w.upper()
+
     if head in FIRST_NAMES and len(tail) > 2:
-        return f"{tail.capitalize()} {head.capitalize()}{middle}"
+        return f"{title_word(tail)} {title_word(head)}{middle}"
     if tail in FIRST_NAMES and len(head) > 2:
-        return f"{head.capitalize()} {tail.capitalize()}{middle}"
+        return f"{title_word(head)} {title_word(tail)}{middle}"
+    if len(head) <= 2 and len(tail) > 2:
+        return f"{title_word(tail)} {head.upper()}."
+    if len(tail) <= 3 and len(head) > 2:
+        return f"{title_word(head)} {tail.upper()}"
+    if len(head) > 3 and len(tail) > 3:
+        return f"{title_word(head)} {title_word(tail)}{middle}"
     return ""
 
 

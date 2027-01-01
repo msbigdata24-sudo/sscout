@@ -16,6 +16,9 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
+from server.enricher.names import name_from_local
+from server.enricher.person_local import is_composite_person_local, is_person_local
+
 CONTACT_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("fio", "ФИО", 30), ("position", "Должность", 28),
     ("email", "Email", 36), ("klass", "Класс", 9), ("status", "Статус", 10), ("phone", "Телефон", 20),
@@ -27,6 +30,7 @@ COMPANY_COLUMNS = (
     ("phone", "Основной телефон", 20), ("personal_count", "Личных корп. почт", 18),
     ("guessed_count", "Подобранных почт", 17), ("verified_count", "Верифицированных", 18),
     ("ready_count", "Готовых контактов", 18), ("domain_check", "Проверяемость домена", 20),
+    ("foundation_year", "Год основания", 14), ("jubilee_2027", "Юбилей в 2027, лет", 18),
     ("revenue_text", "Выручка", 16), ("note", "Примечание", 78),
 )
 TOP_COLUMNS = (("score", "Балл", 8),) + CONTACT_COLUMNS
@@ -110,12 +114,27 @@ _MAIL_SCORE = {"verified": 40, "mx_ok": 25, "unknown": 10, "risky": 5, "invalid"
 CATCH_ALL_COMPANY = "домен catch-all: личные адреса не проверяются, писать по выгрузке СБИС"
 
 
+def enrich_row_identity(row: dict[str, Any]) -> None:
+    """ФИО из составного локала; источник имени — email."""
+    if (row.get("fio") or "").strip():
+        return
+    local = (row.get("email") or "").split("@")[0]
+    if not is_composite_person_local(local):
+        return
+    inferred = name_from_local(local)
+    if not inferred:
+        return
+    row["fio"] = inferred
+    if row.get("source") == "sbis" and row.get("klass") == "A":
+        row["source"] = "email"
+
+
 def lpr_score(row: dict[str, Any]) -> int:
     """Две части, сумма не выше 100: ящик и ценность человека."""
     source = row.get("source") or ""
     status = row.get("status") or ""
-    mail = 0 if status == "mx_ok" and source == "guessed" else _MAIL_SCORE.get(status, 0)
-    who = {"site": 25, "hh": 25, "sbis": 20, "guessed": 5}.get(source, 0)
+    mail = 0 if status == "mx_ok" and row.get("klass") == "guessed" else _MAIL_SCORE.get(status, 0)
+    who = {"site": 25, "hh": 25, "sbis": 20, "email": 18, "egrul": 18}.get(source, 0)
     position = row.get("position") or ""
     if _SALES_RE.search(position):
         job = 15
@@ -127,15 +146,38 @@ def lpr_score(row: dict[str, Any]) -> int:
 
 
 def is_lpr_row(row: dict[str, Any]) -> bool:
-    """Общий ящик без человека на лист не попадает. Личный адрес из выгрузки — попадает."""
+    """Только человек: ФИО или составной локал с именем. Роли и филиалы — нет."""
     if row.get("klass") == "B":
         return False
-    return row.get("source") in {"sbis", "guessed", "site", "hh"} or bool(row.get("position"))
+    if row.get("klass") not in {"A", "guessed"}:
+        return False
+    local = (row.get("email") or "").split("@")[0]
+    fio = (row.get("fio") or "").strip()
+    if fio:
+        return True
+    if row.get("klass") == "guessed":
+        return bool(fio)
+    if is_composite_person_local(local) and is_person_local(local):
+        return True
+    return False
+
+
+def count_personal_corporate(rows: list[dict[str, Any]]) -> int:
+    """Личные корп. почты: класс A и локал похож на человека."""
+    n = 0
+    for row in rows:
+        if row.get("klass") != "A":
+            continue
+        local = (row.get("email") or "").split("@")[0]
+        if (row.get("fio") or "").strip() or is_person_local(local):
+            n += 1
+    return n
 
 
 def _rank_lpr(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ranked = []
     for row in contacts:
+        enrich_row_identity(row)
         if is_lpr_row(row):
             ranked.append({**row, "score": lpr_score(row)})
     ranked.sort(
@@ -217,10 +259,10 @@ def catch_all_company_note(rows: list[dict[str, Any]]) -> str:
     for row in rows:
         note = str(row.get("note") or "")
         if (
-            row.get("source") == "guessed"
+            row.get("klass") == "guessed"
             and row.get("status") == "risky"
             and "домен принимает любые адреса" in note
-            and "директор" in note.lower()
+            and "имя из" in note.lower()
         ):
             return CATCH_ALL_COMPANY
     return ""

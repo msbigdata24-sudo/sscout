@@ -14,7 +14,8 @@ from server.enricher.domains import (
     one_edit_apart,
     registrable,
 )
-from server.enricher.names import local_style, translit_variants
+from server.enricher.names import local_style, name_from_local, translit_variants
+from server.enricher.person_local import detect_branch_locals, is_person_local
 
 ROLE_WORDS = frozenset(
     """info sales sale office reception recept priem priemnaya priemnaia mail post postman pochta box buh bux buhg
@@ -199,27 +200,24 @@ def classify_emails(raw: str, *, site_domains: list[str] | None = None, company_
             email.klass, email.note = "C", "сторонний домен, не этой компании"
         result.append(email)
 
+    branch_addrs, _branch_note = detect_branch_locals(corporate)
+
     personal_pool: list[Email] = []
     for email in corporate:
-        if _is_role(email.local, email.domain, words, sites):
+        if email.address in branch_addrs:
+            email.klass, email.note = "B", "филиал/склад (сеть топонимов)"
+            result.append(email)
+        elif _is_role(email.local, email.domain, words, sites):
             email.klass = "B"
             result.append(email)
         else:
             personal_pool.append(email)
 
-    styles = Counter(local_style(e.local) for e in personal_pool)
-    size = max(1, len(personal_pool))
-    short_convention = styles["short"] >= size * 0.5
-    surname_convention = styles["lastfm"] >= size * 0.5
-
     for email in personal_pool:
-        style = local_style(email.local)
-        if style in {"first.last", "f.last", "last.f", "lastfm", "last"}:
+        if is_person_local(email.local):
             email.klass = "A"
-        elif style == "short" and short_convention:
-            email.klass, email.note = "A", "инициалы или сокращение"
-        elif surname_convention and len(email.local) >= 6 and email.local.isalpha():
-            email.klass = "A"
+        elif _abbreviates(email.local, words):
+            email.klass, email.note = "A", email.note or "сокращение названия компании"
         else:
             email.klass, email.note = "B", "не похоже на имя человека"
         result.append(email)

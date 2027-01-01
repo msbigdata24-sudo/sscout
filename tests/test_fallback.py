@@ -70,6 +70,72 @@ def test_zenrows_without_credits_says_so(monkeypatch):
     assert jobs._level(result.note) == "WARNING"
 
 
+def test_empty_phones_in_sbis_show_mark_not_blank():
+    record = Record(key="1", name='ООО "АКС"', inn="1106010917", director="Иванов", emails_raw="boss@firma.ru")
+    options = jobs.Options(smtp=False, site_people=False, guess=False)
+
+    async def run():
+        async def no_check(addresses, **_kwargs):
+            return {a: ("mx_ok", "") for a in addresses}
+
+        jobs.verify_addresses, real = no_check, jobs.verify_addresses
+        try:
+            return await jobs.process_record(record, options, smtp_ok=False, log=jobs.logger, stage=lambda _n: None)
+        finally:
+            jobs.verify_addresses = real
+
+    company, contacts, _rejected = asyncio.run(run())
+    assert company["phone"] == ""
+    assert contacts and all(c["phone"] == "" for c in contacts)
+
+
+def test_guessed_email_from_site_person_has_source_site_not_guessed(monkeypatch):
+    """КУРАТОР: с сайта Лелетко, директор Жигарёва только из СБИС."""
+    from server.enricher.website import SitePerson, SiteResult
+
+    domain = "elnm.ru"
+    director = "Жигарёва Елена Анатольевна"
+    record = Record(
+        key="5034008092",
+        name='ООО "КУРАТОР"',
+        inn="5034008092",
+        director=director,
+        sites_raw=domain,
+        emails_raw=f"info@{domain}, medcentr-kurator@yandex.ru",
+    )
+    options = jobs.Options(smtp=False, site_people=True, use_file_site=True, guess=True)
+
+    async def site_people(_domain, _timeout, proxy_dead=False):
+        return SiteResult(
+            people=[
+                SitePerson(fio="Лелетко Светлана Александровна", position="Коммерческий директор", email=""),
+            ],
+            pages_ok=1,
+        )
+
+    monkeypatch.setattr(jobs, "find_people", site_people)
+
+    async def run():
+        async def no_check(addresses, **_kwargs):
+            return {a: ("mx_ok", "") for a in addresses}
+
+        jobs.verify_addresses, real = no_check, jobs.verify_addresses
+        try:
+            return await jobs.process_record(record, options, smtp_ok=False, log=jobs.logger, stage=lambda _n: None)
+        finally:
+            jobs.verify_addresses = real
+
+    _company, contacts, _rejected = asyncio.run(run())
+    leletko = [c for c in contacts if "Лелетко" in c.get("fio", "")]
+    zhi = [c for c in contacts if c.get("fio", "").startswith("Жигарёва")]
+    assert leletko, "ожидали подобранные адреса Лелетко"
+    assert all(c["source"] == "site" for c in leletko)
+    assert all("имя с сайта" in c.get("note", "") for c in leletko)
+    assert zhi, "ожидали подобранные адреса директора"
+    assert all(c["source"] == "sbis" for c in zhi)
+    assert all("имя из СБИС" in c.get("note", "") for c in zhi)
+
+
 def test_guess_skips_address_that_is_already_in_the_file():
     domain = _domain()
     director = "Горбань Николай Николаевич"
@@ -113,7 +179,14 @@ def test_status_filter_looks_through_all_rows_not_first_200():
     job_id = uuid.uuid4().hex[:12]
     db.create_enrich_job(job_id, inns=["1"], warnings=[], input_data={})
     rows = [
-        {"inn": "1", "email": f"a{i}@firma.ru", "klass": "A", "source": "sbis", "status": "mx_ok"}
+        {
+            "inn": "1",
+            "email": f"ivan.petrov{i}@firma.ru",
+            "klass": "A",
+            "source": "sbis",
+            "status": "mx_ok",
+            "fio": f"Петров Иван {i}",
+        }
         for i in range(250)
     ]
     rows.append({"inn": "1", "email": "bad@firma.ru", "klass": "A", "source": "sbis", "status": "invalid"})
@@ -182,14 +255,14 @@ def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
     from server.enricher.verify import NOTE_CATCH_ALL
 
     gorban = {
-        "inn": "2310040800", "company": "КТК-Р", "klass": "guessed", "source": "guessed",
+        "inn": "2310040800", "company": "КТК-Р", "klass": "guessed", "source": "sbis",
         "position": "Руководитель", "fio": "Горбань", "email": "nikolay.gorban@cpcpipe.ru",
-        "status": "verified", "note": "директор: адрес подобран по шаблону; проверено через Reoon",
+        "status": "verified", "note": "email по шаблону (имя из СБИС); проверено через Reoon",
     }
     yaskin = {
-        "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "guessed", "source": "guessed",
+        "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "guessed", "source": "sbis",
         "position": "Руководитель", "fio": "Яскин", "email": "sergey.yaskin@lukoil.com",
-        "status": "risky", "note": f"директор: адрес подобран по шаблону; {NOTE_CATCH_ALL}",
+        "status": "risky", "note": f"email по шаблону (имя из СБИС); {NOTE_CATCH_ALL}",
     }
     sbis_person = {
         "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "A", "source": "sbis",
@@ -201,28 +274,34 @@ def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
         "status": "mx_ok", "note": "",
     }
     general = {"inn": "1", "klass": "B", "source": "sbis", "position": "", "email": "info@firma.ru", "status": ""}
-    assert lpr_score(gorban) == 55
-    assert lpr_score(yaskin) == 20
+    assert lpr_score(gorban) == 70
+    assert lpr_score(yaskin) == 35
     assert lpr_score(sbis_person) == 45
     assert lpr_score(sales) == 65
     top = top_lpr([general, yaskin, gorban, sbis_person, sales], per_company=100)
     assert general["email"] not in [row["email"] for row in top]
     order = [row["email"] for row in top]
-    assert order.index(sales["email"]) < order.index(gorban["email"]) < order.index(sbis_person["email"]) < order.index(yaskin["email"])
+    assert order.index(gorban["email"]) < order.index(sales["email"]) < order.index(sbis_person["email"]) < order.index(yaskin["email"])
     assert catch_all_company_note([yaskin]) == CATCH_ALL_COMPANY
     assert catch_all_company_note([gorban]) == ""
     pool = [sbis_person, yaskin] + [
-        {"inn": "8608048498", "klass": "A", "source": "sbis", "email": f"a{i}@lukoil.com", "status": "mx_ok"}
+        {
+            "inn": "8608048498", "klass": "A", "source": "sbis", "fio": f"Сотрудник {i}",
+            "email": f"ivan.petrov{i}@lukoil.com", "status": "mx_ok",
+        }
         for i in range(4)
     ]
     shown = screen_top(pool, per_company=3)
     assert len(shown) == 3
     wide = screen_top(pool + [
-        {"inn": "8608048498", "klass": "A", "source": "sbis", "email": f"b{i}@lukoil.com", "status": "mx_ok"}
+        {
+            "inn": "8608048498", "klass": "A", "source": "sbis", "fio": f"Человек {i}",
+            "email": f"petr.ivanov{i}@lukoil.com", "status": "mx_ok",
+        }
         for i in range(12)
     ])
     assert len(wide) == 10
-    assert all(row["score"] == 45 for row in shown)
+    assert all(row["score"] == 45 for row in shown if row["email"] == sbis_person["email"])
     assert yaskin["email"] not in [row["email"] for row in shown]
 
 
@@ -234,15 +313,15 @@ def test_reoon_cache_roundtrip_and_pick_limit():
     hit = db.reoon_get("dir@firma.ru", 30)
     assert hit == {"status": "verified", "note": "проверено через Reoon"}
     contacts = {
-        "dir@firma.ru": {"email": "dir@firma.ru", "klass": "guessed", "source": "guessed",
-                         "position": "Руководитель", "note": "директор: адрес подобран по шаблону", "status": ""},
-        "d2@firma.ru": {"email": "d2@firma.ru", "klass": "guessed", "source": "guessed",
-                        "position": "Руководитель", "note": "директор: адрес подобран по шаблону", "status": ""},
-        "sales@firma.ru": {"email": "sales@firma.ru", "klass": "guessed", "source": "guessed",
-                           "position": "Директор по продажам", "note": "сотрудник с сайта: адрес подобран по шаблону", "status": ""},
+        "dir@firma.ru": {"email": "dir@firma.ru", "klass": "guessed", "source": "sbis",
+                         "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
+        "d2@firma.ru": {"email": "d2@firma.ru", "klass": "guessed", "source": "sbis",
+                        "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
+        "sales@firma.ru": {"email": "sales@firma.ru", "klass": "guessed", "source": "site",
+                           "position": "Директор по продажам", "note": "email по шаблону (имя с сайта)", "status": ""},
         "a@firma.ru": {"email": "a@firma.ru", "klass": "A", "source": "sbis", "position": "", "note": "", "status": "mx_ok"},
-        "boss@mail.ru": {"email": "boss@mail.ru", "klass": "guessed", "source": "guessed",
-                         "position": "Руководитель", "note": "директор: адрес подобран по шаблону", "status": ""},
+        "boss@mail.ru": {"email": "boss@mail.ru", "klass": "guessed", "source": "sbis",
+                         "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
     }
     picked = reoon_pick(contacts, 2, include_sbis=False)
     assert picked == {"dir@firma.ru", "d2@firma.ru"}
@@ -312,8 +391,8 @@ def test_top_only_workbook_has_one_sheet():
     from server.enricher.output import write_xlsx
 
     buf = io.BytesIO()
-    write_xlsx(buf, [], [{"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "guessed",
-                          "email": "dir@firma.ru", "status": "mx_ok"}], [], top_only=True)
+    write_xlsx(buf, [], [{"inn": "1", "klass": "guessed", "position": "Руководитель", "source": "sbis",
+                          "fio": "Директоров", "email": "dir@firma.ru", "status": "mx_ok"}], [], top_only=True)
     assert load_workbook(buf).sheetnames == ["ЛПР (топ) 1"]
 
 

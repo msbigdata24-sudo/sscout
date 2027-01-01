@@ -32,6 +32,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "revenue": ("выручка", "revenue"),
     "cost": ("стоимость",),
     "site": ("сайт", "сайты", "website", "site", "вебсайт", "web"),
+    "ogrn": ("огрн", "ogrn"),
 }
 
 # Эти колонки можно переназначить на экране, если авто-поиск не угадал.
@@ -87,6 +88,7 @@ class Record:
     phones_raw: str = ""
     revenue: int | None = None
     staff: int | None = None
+    ogrn: str = ""
     notes: list[str] = field(default_factory=list)
 
 
@@ -192,6 +194,7 @@ def records_from_rows(
                 phones_raw=cell("phones"),
                 revenue=parse_int(cell("revenue")),
                 staff=parse_int(cell("staff")),
+                ogrn=re.sub(r"\D", "", cell("ogrn")),
                 notes=[f"УК: {manager}"] if manager else [],
             )
         )
@@ -290,7 +293,10 @@ def company_sites(sites_raw: str, *, name: str = "", emails_raw: str = "") -> li
 
 
 _BAD_PHONES = {"74388437638", "78111111111"}
-_BAD_CODES = {"834", "886", "887", "888"}
+# 886–888 — платные; 834 убрали: это нормальный код (например 8342), иначе терялись живые номера.
+_BAD_CODES = {"886", "887", "888"}
+
+JUBILEE_AGES_2027 = frozenset({10, 15, 20, 25, 30, 35, 40, 50})
 
 
 def clean_phones(raw: str) -> list[tuple[str, str]]:
@@ -320,3 +326,38 @@ def main_phone(phones: list[tuple[str, str]]) -> str:
             if kind == wanted:
                 return number
     return ""
+
+
+def phone_export(raw: str) -> str:
+    """7XXXXXXXXXX для Excel — без скобок и дефисов."""
+    for number, _kind in clean_phones(raw):
+        digits = re.sub(r"\D", "", number)
+        if len(digits) == 11 and digits[0] == "7":
+            return digits
+        if len(digits) == 10:
+            return "7" + digits
+    return ""
+
+
+def company_phone_text(raw: str) -> str:
+    return phone_export(raw)
+
+
+def foundation_year_from_ogrn(ogrn: str) -> int | None:
+    digits = re.sub(r"\D", "", ogrn or "")
+    if len(digits) < 3 or digits[0] not in "15":
+        return None
+    yy = int(digits[1:3])
+    return 2000 + yy
+
+
+def jubilee_years_2027(ogrn: str) -> int | None:
+    year = foundation_year_from_ogrn(ogrn)
+    if year is None or year > 2027:
+        return None
+    return 2027 - year
+
+
+def passes_jubilee_filter(ogrn: str) -> bool:
+    age = jubilee_years_2027(ogrn)
+    return age is not None and age in JUBILEE_AGES_2027
