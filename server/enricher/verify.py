@@ -99,6 +99,8 @@ class ReoonBudget(HunterBudget):
         super().__init__(limit if VERIFY_VIA_API else 0, key if VERIFY_VIA_API else "")
         self.cached = 0
         self.credits = 0
+        self.directors_checked = 0
+        self.positions_checked = 0
 
 
 def reoon_verdict(payload: dict) -> Verdict | None:

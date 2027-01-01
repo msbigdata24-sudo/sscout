@@ -185,7 +185,7 @@ def test_status_filter_looks_through_all_rows_not_first_200():
             "klass": "A",
             "source": "sbis",
             "status": "mx_ok",
-            "fio": f"Петров Иван {i}",
+            "fio": f"Сотрудник{i} Иван Петрович",
         }
         for i in range(250)
     ]
@@ -323,12 +323,12 @@ def test_reoon_cache_roundtrip_and_pick_limit():
         "boss@mail.ru": {"email": "boss@mail.ru", "klass": "guessed", "source": "sbis",
                          "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
     }
-    picked = reoon_pick(contacts, 2, include_sbis=False)
+    picked = reoon_pick(contacts, 2, include_sbis=False, catch_all_company=False)
     assert picked == {"dir@firma.ru", "d2@firma.ru"}
-    assert "a@firma.ru" not in reoon_pick(contacts, 2, include_sbis=False)
-    assert "sales@firma.ru" not in reoon_pick(contacts, 2, include_sbis=False)
-    assert "boss@mail.ru" not in reoon_pick(contacts, 2, include_sbis=True)
-    assert "a@firma.ru" not in reoon_pick(contacts, 2, include_sbis=True)
+    assert "a@firma.ru" not in reoon_pick(contacts, 2, include_sbis=False, catch_all_company=False)
+    assert "sales@firma.ru" not in reoon_pick(contacts, 2, include_sbis=False, catch_all_company=False)
+    assert "boss@mail.ru" not in reoon_pick(contacts, 2, include_sbis=True, catch_all_company=False)
+    assert "a@firma.ru" not in reoon_pick(contacts, 2, include_sbis=True, catch_all_company=False)
 
 
 def test_arkhbum_fallback_comes_from_mail_not_public():

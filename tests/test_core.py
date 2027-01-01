@@ -140,7 +140,7 @@ def test_pipeline_without_network(monkeypatch, tmp_path):
     book = load_workbook(buf)
     assert book.sheetnames == [
         "Итого",
-        "ЛПР (топ) 3",
+        "ЛПР (топ) 2",
         "Контакты 3",
         "Общие 1",
         "Компании 1",

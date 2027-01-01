@@ -17,7 +17,13 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from server.enricher.names import name_from_local
+from server.enricher.lpr_person import (
+    _company_domains,
+    annotate_lpr_duplicates,
+    top_lpr_for_company,
+)
 from server.enricher.person_local import is_composite_person_local, is_person_local
+from server.enricher.positions import TARGET_ROLE_RE
 from server.enricher.sbis import JUBILEE_AGES_2027
 
 CONTACT_COLUMNS = (
@@ -178,7 +184,7 @@ def lpr_score(row: dict[str, Any]) -> int:
     else:
         who = {"hh": 25, "egrul": 18}.get(source, 0)
     position = row.get("position") or ""
-    if _SALES_RE.search(position):
+    if TARGET_ROLE_RE.search(position) or _SALES_RE.search(position):
         job = 15
     elif _BOSS_RE.search(position):
         job = 10
@@ -188,20 +194,18 @@ def lpr_score(row: dict[str, Any]) -> int:
 
 
 def is_lpr_row(row: dict[str, Any]) -> bool:
-    """Только человек: ФИО или составной локал с именем. Роли и филиалы — нет."""
+    """ЛПР: непустое ФИО (СБИС/сайт) или составной локал, из которого извлекается имя."""
     if row.get("klass") == "B":
         return False
     if row.get("klass") not in {"A", "guessed"}:
         return False
-    local = (row.get("email") or "").split("@")[0]
     fio = (row.get("fio") or "").strip()
     if fio:
         return True
-    if row.get("klass") == "guessed":
-        return bool(fio)
-    if is_composite_person_local(local) and is_person_local(local):
-        return True
-    return False
+    local = (row.get("email") or "").split("@")[0]
+    if not is_composite_person_local(local):
+        return False
+    return bool(name_from_local(local))
 
 
 def count_personal_corporate(rows: list[dict[str, Any]]) -> int:
@@ -229,22 +233,46 @@ def _rank_lpr(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ranked
 
 
-def top_lpr(contacts: list[dict[str, Any]], per_company: int = LPR_TOP_PER_COMPANY) -> list[dict[str, Any]]:
-    """Лист «ЛПР (топ)»: до per_company лучших на компанию, по баллу вниз."""
-    seen: dict[str, int] = {}
+def top_lpr(
+    contacts: list[dict[str, Any]],
+    per_company: int = LPR_TOP_PER_COMPANY,
+    *,
+    dedup_by_person: bool = True,
+    companies: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Лист «ЛПР (топ)»: до per_company лучших на компанию (людей, если dedup включён)."""
+    ranked = _rank_lpr(contacts)
+    companies_by_inn = {str(c.get("inn") or ""): c for c in (companies or [])}
+    by_company: dict[str, list[dict[str, Any]]] = {}
+    for row in ranked:
+        key = _company_row_key(row)
+        by_company.setdefault(key, []).append(row)
     out: list[dict[str, Any]] = []
-    for row in _rank_lpr(contacts):
-        key = str(row.get("inn") or row.get("company") or "")
-        if seen.get(key, 0) >= per_company:
-            continue
-        seen[key] = seen.get(key, 0) + 1
-        out.append(row)
+    for co_key, rows in by_company.items():
+        co_row = companies_by_inn.get(str(rows[0].get("inn") or "")) if rows else None
+        domains = _company_domains(co_row, rows)
+        out.extend(
+            top_lpr_for_company(
+                rows,
+                per_company=per_company,
+                dedup_by_person=dedup_by_person,
+                primary_domains=domains[:1],
+                extra_domains=domains[1:8],
+            )
+        )
+    out.sort(key=lambda r: (-int(r.get("score") or 0), str(r.get("company") or ""), r.get("email") or ""))
     return out
 
 
-def screen_top(contacts: list[dict[str, Any]], per_company: int = LPR_TOP_PER_COMPANY) -> list[dict[str, Any]]:
+def screen_top(
+    contacts: list[dict[str, Any]],
+    per_company: int = LPR_TOP_PER_COMPANY,
+    *,
+    dedup_by_person: bool = True,
+    companies: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """На экране — те же топ-per_company на компанию, что и в Excel."""
-    return top_lpr(contacts, per_company)
+    return top_lpr(contacts, per_company, dedup_by_person=dedup_by_person, companies=companies)
 
 
 def domain_checkability(rows: list[dict[str, Any]]) -> str:
@@ -424,11 +452,18 @@ def catch_all_company_note(rows: list[dict[str, Any]]) -> str:
 
 
 def write_xlsx(
-    target: Path | io.BytesIO, companies: Rows, contacts: Rows, rejected: Rows, *, top_only: bool = False
+    target: Path | io.BytesIO,
+    companies: Rows,
+    contacts: Rows,
+    rejected: Rows,
+    *,
+    top_only: bool = False,
+    lpr_dedup_by_person: bool = True,
 ) -> None:
     rows = list(contacts)
+    company_list = list(companies)
     used_titles: set[str] = set()
-    top_rows = top_lpr(rows)
+    top_rows = top_lpr(rows, dedup_by_person=lpr_dedup_by_person, companies=company_list)
     wb = Workbook(write_only=True)
     if not top_only:
         _write_totals_sheet(wb, used_titles, build_enrich_totals(companies, rows, rejected, top_rows))
@@ -436,7 +471,6 @@ def write_xlsx(
     if not top_only:
         personal = [row for row in rows if row.get("klass") != "B"]
         general = [row for row in rows if row.get("klass") == "B"]
-        company_list = list(companies)
         rejected_list = list(rejected)
         _write_sheet(
             wb, _pick_sheet_title("Контакты", len(personal), used_titles), CONTACT_COLUMNS, personal

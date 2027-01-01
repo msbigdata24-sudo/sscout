@@ -36,18 +36,23 @@ from server.enricher.emails import (
 )
 from server.enricher.logutil import job_logger, setup_enrich_logger
 from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local, translit_variants
+from server.enricher.lpr_person import annotate_lpr_duplicates
 from server.enricher.output import (
     catch_all_company_note,
+    count_personal_corporate,
     domain_checkability,
+    enrich_row_identity,
     lpr_score,
+    normalize_name_source,
     ready_contacts,
+    ready_from_top_lpr,
     status_split,
+    top_lpr,
     write_csv,
     write_xlsx,
 )
 from server.enricher.remote import RemoteVerifier
 from server.enricher.person_local import branch_filial_count
-from server.enricher.output import count_personal_corporate, enrich_row_identity, normalize_name_source
 from server.enricher.sbis import (
     Record,
     company_phone_text,
@@ -79,9 +84,10 @@ class Options:
     min_revenue_mln: float = 50.0
     concurrency: int = ENRICH_CONCURRENCY
     http_timeout: float = 10.0
-    reoon_n: int = 2
+    reoon_n: int = 5
     reoon_sbis: bool = False
     jubilee_2027: bool = False
+    lpr_dedup_by_person: bool = True
 
 
 def _company_tokens(company_name: str) -> set[str]:
@@ -135,43 +141,80 @@ def mail_fallback_hosts(emails: list[Email], tried: list[str], company_name: str
     return kept[:2]
 
 
-def reoon_pick(contacts: dict[str, dict[str, Any]], limit: int, include_sbis: bool = False) -> set[str]:
-    """Reoon: до двух подобранных директоров; опционально до трёх личных mx_ok из СБИС."""
-    from server.enricher.output import lpr_score
-    from server.enricher.person_local import is_person_local
+def _contact_catch_all(row: dict[str, Any]) -> bool:
+    note = str(row.get("note") or "").lower()
+    return "принимает любые" in note or "catch-all" in note
 
-    cap = max(1, min(2, int(limit or 2)))
-    directors: list[dict[str, Any]] = []
+
+def reoon_pick(
+    contacts: dict[str, dict[str, Any]],
+    limit: int,
+    *,
+    catch_all_company: bool = False,
+    include_sbis: bool = False,
+    reoon: ReoonBudget | None = None,
+) -> set[str]:
+    """Reoon: подбор-директора, затем целевые должности (группы 1–2), до N на компанию."""
+    from server.enricher.positions import is_director_guess_row, reoon_position_group
+
+    if catch_all_company:
+        return set()
+    cap = max(1, min(5, int(limit or 5)))
+    queue: list[tuple[int, dict[str, Any]]] = []
     for row in contacts.values():
         domain = (row.get("email") or "").split("@")[-1]
-        if is_public_mail(domain):
+        if is_public_mail(domain) or _contact_catch_all(row):
             continue
-        if row.get("klass") == "guessed" and (
-            "имя из" in str(row.get("note") or "").lower() or row.get("position") == "Руководитель"
-        ):
-            directors.append(row)
-    directors.sort(key=lambda row: (("." in (row.get("email") or "").split("@")[0]), row.get("email") or ""))
+        if row.get("klass") not in {"A", "guessed"}:
+            continue
+        if is_director_guess_row(row):
+            queue.append((0, row))
+        else:
+            grp = reoon_position_group(row.get("position") or "")
+            if grp == 1:
+                queue.append((1, row))
+            elif grp == 2:
+                queue.append((2, row))
+    queue.sort(
+        key=lambda item: (
+            item[0],
+            0 if (item[1].get("email") or "").split("@")[0].count(".") else 1,
+            item[1].get("email") or "",
+        )
+    )
     picked: list[str] = []
-    for row in directors:
+    for prio, row in queue:
         email = row.get("email") or ""
-        if email and email not in picked:
-            picked.append(email)
+        if not email or email in picked:
+            continue
+        picked.append(email)
+        if reoon:
+            if prio == 0:
+                reoon.directors_checked += 1
+            else:
+                reoon.positions_checked += 1
         if len(picked) >= cap:
             break
-    if include_sbis:
+    if include_sbis and len(picked) < cap:
+        from server.enricher.output import lpr_score
+        from server.enricher.person_local import is_person_local
+
         sbis_rows = [
             row
             for row in contacts.values()
             if row.get("klass") == "A"
             and row.get("status") == "mx_ok"
             and not is_public_mail((row.get("email") or "").split("@")[-1])
+            and not _contact_catch_all(row)
             and ((row.get("fio") or "").strip() or is_person_local((row.get("email") or "").split("@")[0]))
         ]
         sbis_rows.sort(key=lambda row: (-lpr_score(row), row.get("email") or ""))
-        for row in sbis_rows[:3]:
+        for row in sbis_rows:
             email = row.get("email") or ""
             if email and email not in picked:
                 picked.append(email)
+            if len(picked) >= cap:
+                break
     return set(picked)
 
 
@@ -381,6 +424,7 @@ async def process_record(
     ]
 
     to_check = [a for a, c in contacts.items() if c["klass"] in {"A", "guessed"}]
+    pre_catch_all = domain_checkability(list(contacts.values())) == "catch-all"
     if to_check:
         statuses = await verify_addresses(
             to_check,
@@ -389,8 +433,13 @@ async def process_record(
             hunter=hunter if options.smtp else None,
             reoon=reoon if options.smtp else None,
             remote=remote,
-            # Платим только за догадки: адреса из выгрузки и с сайта кто-то уже записал.
-            hunter_for=reoon_pick(contacts, options.reoon_n, options.reoon_sbis),
+            hunter_for=reoon_pick(
+                contacts,
+                options.reoon_n,
+                catch_all_company=pre_catch_all,
+                include_sbis=options.reoon_sbis,
+                reoon=reoon if options.smtp else None,
+            ),
         )
         for address, (status, why) in statuses.items():
             if status == "blocked":
@@ -421,6 +470,17 @@ async def process_record(
     catch_all = catch_all_company_note(rows)
     if catch_all and catch_all not in notes:
         notes.append(catch_all)
+    annotate_lpr_duplicates(
+        rows,
+        company_row={"inn": record.inn, "site": site},
+        dedup_by_person=options.lpr_dedup_by_person,
+    )
+    top_preview = top_lpr(
+        rows,
+        dedup_by_person=options.lpr_dedup_by_person,
+        companies=[{"inn": record.inn, "site": site}],
+    )
+    ready_people, _, _ = ready_from_top_lpr(top_preview)
     company = {
         "inn": record.inn,
         "name": title,
@@ -436,7 +496,7 @@ async def process_record(
         "personal_count": count_personal_corporate(rows),
         "guessed_count": sum(1 for c in rows if c["klass"] == "guessed"),
         "verified_count": sum(1 for c in rows if c["status"] == "verified"),
-        "ready_count": ready_contacts(rows, catch_all=bool(catch_all)),
+        "ready_count": ready_people if options.lpr_dedup_by_person else ready_contacts(rows, catch_all=bool(catch_all)),
         "domain_check": domain_checkability(rows),
         "note": "; ".join(notes),
         "site_state": "open" if found.pages_ok else (
@@ -462,11 +522,13 @@ def _level(note: str) -> str:
 def _write_files(job_id: str) -> str:
     ENRICH_DIR.mkdir(parents=True, exist_ok=True)
     path = ENRICH_DIR / f"{job_id}.xlsx"
+    opts = Options(**(db.get_enrich_input(job_id) or {}).get("options", {}))
     write_xlsx(
         path,
         db.iter_enrich_rows(job_id, "company"),
         db.iter_enrich_rows(job_id, "contacts"),
         db.iter_enrich_rows(job_id, "rejected"),
+        lpr_dedup_by_person=getattr(opts, "lpr_dedup_by_person", True),
     )
     write_csv(ENRICH_DIR / f"{job_id}.csv", db.iter_enrich_rows(job_id, "contacts"))
     return str(path)
@@ -588,7 +650,10 @@ async def _work(job_id: str) -> None:
     if remote and remote.stopped:
         logs.append(f"WARNING · {remote.stopped}")
     if reoon:
-        line = f"INFO · Reoon: запросов {reoon.used}, из кэша {reoon.cached}, кредитов потрачено ~{reoon.credits}"
+        line = (
+            f"INFO · Reoon: запросов {reoon.used}, из кэша {reoon.cached}, кредитов потрачено ~{reoon.credits}; "
+            f"проверено директоров {reoon.directors_checked}, должностей {reoon.positions_checked}"
+        )
         if reoon.stopped:
             line += f" ({reoon.stopped})"
         logs.append(line)

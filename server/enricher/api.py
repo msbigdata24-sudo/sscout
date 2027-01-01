@@ -51,7 +51,7 @@ def _preview_contacts(source: Iterable[dict], only: str) -> list[dict]:
             break
     if only:
         return people[:cap]
-    ranked = screen_top(people)
+    ranked = screen_top(people, dedup_by_person=False)
     return ranked[:cap]
 
 
@@ -104,9 +104,10 @@ async def enrich_start(
     smtp: bool = Form(default=True),
     site_people: bool = Form(default=True),
     zenrows: bool = Form(default=False),
-    reoon_n: int = Form(default=2),
+    reoon_n: int = Form(default=5),
     reoon_sbis: bool = Form(default=False),
     jubilee_2027: bool = Form(default=False),
+    lpr_dedup_by_person: bool = Form(default=True),
     min_revenue: float = Form(default=50.0),
     max_companies: int = Form(default=1000),
     concurrency: int = Form(default=ENRICH_CONCURRENCY),
@@ -130,9 +131,10 @@ async def enrich_start(
         smtp=smtp,
         site_people=site_people,
         zenrows=zenrows,
-        reoon_n=max(1, min(2, reoon_n)),
+        reoon_n=max(1, min(5, reoon_n)),
         reoon_sbis=reoon_sbis,
         jubilee_2027=jubilee_2027,
+        lpr_dedup_by_person=lpr_dedup_by_person,
         min_revenue_mln=max(0.0, min_revenue),
         concurrency=max(1, min(15, concurrency)),
         http_timeout=max(3.0, min(30.0, http_timeout)),
