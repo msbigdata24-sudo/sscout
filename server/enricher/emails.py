@@ -61,6 +61,21 @@ def split_emails(raw: str) -> list[str]:
     return out
 
 
+_DOT_LOCAL_DOMAINS = frozenset({"gmail.com", "googlemail.com"})
+
+
+def email_equiv_key(address: str) -> str:
+    """Ключ для сравнения адресов: lower и без точек в local у Gmail."""
+    addr = clean_email(address)
+    if "@" not in addr:
+        return addr
+    local, domain = addr.split("@", 1)
+    dom = registrable(domain)
+    if dom in _DOT_LOCAL_DOMAINS:
+        local = local.replace(".", "")
+    return f"{local}@{dom}"
+
+
 def clean_email(raw: str) -> str:
     text = re.sub(r"\s+", "", raw or "").lower()
     text = text.replace("mailto:", "").strip("\"'«»<>()[]{}.,;:")

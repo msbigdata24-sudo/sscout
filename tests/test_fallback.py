@@ -129,10 +129,10 @@ def test_guessed_email_from_site_person_has_source_site_not_guessed(monkeypatch)
     leletko = [c for c in contacts if "Лелетко" in c.get("fio", "")]
     zhi = [c for c in contacts if c.get("fio", "").startswith("Жигарёва")]
     assert leletko, "ожидали подобранные адреса Лелетко"
-    assert all(c["source"] == "guessed" for c in leletko)
+    assert all(c["source"] == "site" for c in leletko)
     assert all("имя с сайта" in c.get("note", "") for c in leletko)
     assert zhi, "ожидали подобранные адреса директора"
-    assert all(c["source"] == "guessed" for c in zhi)
+    assert all(c["source"] == "sbis" for c in zhi)
     assert all("имя из СБИС" in c.get("note", "") for c in zhi)
 
 
@@ -255,12 +255,12 @@ def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
     from server.enricher.verify import NOTE_CATCH_ALL
 
     gorban = {
-        "inn": "2310040800", "company": "КТК-Р", "klass": "guessed", "source": "guessed",
+        "inn": "2310040800", "company": "КТК-Р", "klass": "guessed", "source": "sbis",
         "position": "Руководитель", "fio": "Горбань", "email": "nikolay.gorban@cpcpipe.ru",
         "status": "verified", "note": "email по шаблону (имя из СБИС); проверено через Reoon",
     }
     yaskin = {
-        "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "guessed", "source": "guessed",
+        "inn": "8608048498", "company": "Лукойл-ЗС", "klass": "guessed", "source": "sbis",
         "position": "Руководитель", "fio": "Яскин", "email": "sergey.yaskin@lukoil.com",
         "status": "risky", "note": f"email по шаблону (имя из СБИС); {NOTE_CATCH_ALL}",
     }
@@ -274,14 +274,14 @@ def test_score_puts_verified_guess_above_catch_all_and_keeps_sbis():
         "status": "mx_ok", "note": "",
     }
     general = {"inn": "1", "klass": "B", "source": "sbis", "position": "", "email": "info@firma.ru", "status": ""}
-    assert lpr_score(gorban) == 55
-    assert lpr_score(yaskin) == 20
+    assert lpr_score(gorban) == 70
+    assert lpr_score(yaskin) == 35
     assert lpr_score(sbis_person) == 45
     assert lpr_score(sales) == 65
     top = top_lpr([general, yaskin, gorban, sbis_person, sales], per_company=100)
     assert general["email"] not in [row["email"] for row in top]
     order = [row["email"] for row in top]
-    assert order.index(sales["email"]) < order.index(gorban["email"]) < order.index(sbis_person["email"]) < order.index(yaskin["email"])
+    assert order.index(gorban["email"]) < order.index(sales["email"]) < order.index(sbis_person["email"]) < order.index(yaskin["email"])
     assert catch_all_company_note([yaskin]) == CATCH_ALL_COMPANY
     assert catch_all_company_note([gorban]) == ""
     pool = [sbis_person, yaskin] + [
@@ -313,14 +313,14 @@ def test_reoon_cache_roundtrip_and_pick_limit():
     hit = db.reoon_get("dir@firma.ru", 30)
     assert hit == {"status": "verified", "note": "проверено через Reoon"}
     contacts = {
-        "dir@firma.ru": {"email": "dir@firma.ru", "klass": "guessed", "source": "guessed",
+        "dir@firma.ru": {"email": "dir@firma.ru", "klass": "guessed", "source": "sbis",
                          "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
-        "d2@firma.ru": {"email": "d2@firma.ru", "klass": "guessed", "source": "guessed",
+        "d2@firma.ru": {"email": "d2@firma.ru", "klass": "guessed", "source": "sbis",
                         "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
         "sales@firma.ru": {"email": "sales@firma.ru", "klass": "guessed", "source": "site",
                            "position": "Директор по продажам", "note": "email по шаблону (имя с сайта)", "status": ""},
         "a@firma.ru": {"email": "a@firma.ru", "klass": "A", "source": "sbis", "position": "", "note": "", "status": "mx_ok"},
-        "boss@mail.ru": {"email": "boss@mail.ru", "klass": "guessed", "source": "guessed",
+        "boss@mail.ru": {"email": "boss@mail.ru", "klass": "guessed", "source": "sbis",
                          "position": "Руководитель", "note": "email по шаблону (имя из СБИС)", "status": ""},
     }
     picked = reoon_pick(contacts, 2, include_sbis=False)

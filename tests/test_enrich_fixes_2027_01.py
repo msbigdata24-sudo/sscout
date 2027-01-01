@@ -49,6 +49,17 @@ def test_branch_network_marks_only_toponyms():
     assert "филиал/склад" in (by_addr["lipetsk@co.ru"].note or "")
 
 
+def test_guessed_row_keeps_name_source_not_literal_guessed():
+    site_row = {
+        "status": "verified",
+        "source": "site",
+        "klass": "guessed",
+        "position": "Коммерческий директор",
+        "fio_from_email": "нет",
+    }
+    assert lpr_score(site_row) == 80
+
+
 def test_lpr_score_sbis_fio_from_email():
     row = {
         "status": "mx_ok",

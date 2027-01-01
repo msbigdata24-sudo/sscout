@@ -26,7 +26,14 @@ from server.enricher.domains import (
     registrable,
 )
 from server.enricher.egrul import get_company
-from server.enricher.emails import Email, classify_emails, company_styles, mail_domain, pick_general
+from server.enricher.emails import (
+    Email,
+    classify_emails,
+    company_styles,
+    email_equiv_key,
+    mail_domain,
+    pick_general,
+)
 from server.enricher.logutil import job_logger, setup_enrich_logger
 from server.enricher.names import guess_locals, is_person_name, local_matches_person, name_from_local, translit_variants
 from server.enricher.output import (
@@ -338,6 +345,8 @@ async def process_record(
             skip_guess = True
     if options.guess and guess_domain and not is_public_mail(guess_domain) and not skip_guess:
         in_file = {e.address for e in emails}
+        file_by_key = {email_equiv_key(e.address): e.address for e in emails}
+        contact_by_key = {email_equiv_key(addr): addr for addr in contacts}
         styles: list[str] = []
         for style in company_styles(emails) + ["first.last", "f.last"]:
             if style not in styles:
@@ -345,9 +354,24 @@ async def process_record(
         for fio, position, note, name_src in targets[:6]:
             for local in guess_locals(fio, ["first.last", "f.last"], limit=2, fill=False):
                 address = f"{local}@{guess_domain}"
-                if address in contacts or address in in_file:
+                key = email_equiv_key(address)
+                if key in contact_by_key:
                     continue
-                add(address, klass="guessed", source="guessed", fio=fio, position=position, note=note)
+                if key in file_by_key or address in contacts or address in in_file:
+                    real = file_by_key.get(key, address)
+                    if real in contacts and name_src == "sbis" and position == "Руководитель" and fio == director:
+                        contacts[real].update(
+                            fio=director,
+                            position="Руководитель",
+                            source="sbis",
+                            fio_from_email="нет",
+                            note="email найден в выгрузке",
+                        )
+                        if "директор: почта найдена в выгрузке" not in notes:
+                            notes.append("директор: почта найдена в выгрузке")
+                    continue
+                add(address, klass="guessed", source=name_src, fio=fio, position=position, note=note)
+                contact_by_key[key] = address
                 guesses.setdefault(fio, []).append(address)
 
     rejected = [
