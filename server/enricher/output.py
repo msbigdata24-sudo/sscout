@@ -18,6 +18,7 @@ from openpyxl.utils import get_column_letter
 
 from server.enricher.names import name_from_local
 from server.enricher.person_local import is_composite_person_local, is_person_local
+from server.enricher.sbis import JUBILEE_AGES_2027
 
 CONTACT_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("fio", "ФИО", 30), ("position", "Должность", 28),
@@ -296,6 +297,118 @@ def status_split(rows: list[dict[str, Any]]) -> dict[str, int]:
     return out
 
 
+def _company_row_key(row: dict[str, Any]) -> str:
+    return str(row.get("inn") or row.get("name") or "")
+
+
+def _jubilee_age_value(row: dict[str, Any]) -> int | None:
+    raw = row.get("jubilee_2027")
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def ready_from_top_lpr(top_rows: list[dict[str, Any]]) -> tuple[int, int, int]:
+    """Готовых к рассылке: verified/mx_ok и непустое ФИО в листе ЛПР (топ)."""
+    ready = verified = mx_ok = 0
+    for row in top_rows:
+        if not (row.get("fio") or "").strip():
+            continue
+        status = row.get("status") or ""
+        if status == "verified":
+            ready += 1
+            verified += 1
+        elif status == "mx_ok":
+            ready += 1
+            mx_ok += 1
+    return ready, verified, mx_ok
+
+
+def build_enrich_totals(
+    companies: Rows,
+    contacts: Rows,
+    rejected: Rows,
+    top_rows: list[dict[str, Any]],
+) -> list[tuple[str, Any, bool]]:
+    """Строки листа «Итого»: (метрика, значение, жирный)."""
+    personal = [row for row in contacts if row.get("klass") != "B"]
+    general = [row for row in contacts if row.get("klass") == "B"]
+    company_list = list(companies)
+    rejected_list = list(rejected)
+
+    n_companies = len(company_list)
+    n_jubilee = sum(1 for c in company_list if (_jubilee_age_value(c) or -1) in JUBILEE_AGES_2027)
+    n_personal = len(personal)
+    n_guessed = sum(1 for row in personal if row.get("klass") == "guessed")
+    n_general = len(general)
+    n_rejected = len(rejected_list)
+    n_top = len(top_rows)
+    ready, ready_verified, ready_mx = ready_from_top_lpr(top_rows)
+
+    top_by_co: dict[str, int] = {}
+    for row in top_rows:
+        key = _company_row_key(row)
+        if key:
+            top_by_co[key] = top_by_co.get(key, 0) + 1
+    no_lpr = sum(1 for c in company_list if top_by_co.get(_company_row_key(c), 0) == 0)
+
+    avg_lpr = round(n_top / n_companies, 1) if n_companies else 0
+
+    rows: list[tuple[str, Any, bool]] = [
+        ("Готовых к рассылке (из ЛПР топ)", ready, True),
+        (" — из них verified", ready_verified, False),
+        (" — из них mx_ok", ready_mx, False),
+        ("Компаний в выборке", n_companies, False),
+        (" — из них с юбилеем 2027", n_jubilee, False),
+        ("Адресов всего обработано", n_personal + n_general + n_rejected, False),
+        (" — личных (выгрузка)", n_personal - n_guessed, False),
+        (" — личных (подобранные)", n_guessed, False),
+        (" — общих", n_general, False),
+        (" — отброшено", n_rejected, False),
+        ("Среднее ЛПР на компанию", avg_lpr, False),
+        ("Компаний без ЛПР в топе", no_lpr, False),
+    ]
+    return rows
+
+
+TOTALS_FOOTNOTE = (
+    "ЛПР (топ) — подмножество листа Контакты, не складывать. "
+    "Компании — число фирм, не складывать с адресами."
+)
+
+
+def _write_totals_sheet(wb: Workbook, used_titles: set[str], summary: list[tuple[str, Any, bool]]) -> None:
+    title = "Итого"
+    n = 0
+    while title in used_titles:
+        n += 1
+        title = f"Итого_{n}"[:31]
+    used_titles.add(title)
+    sheet = wb.create_sheet(title)
+    sheet.column_dimensions["A"].width = 42
+    sheet.column_dimensions["B"].width = 16
+    sheet.freeze_panes = "A2"
+    header = [
+        WriteOnlyCell(sheet, value="Метрика"),
+        WriteOnlyCell(sheet, value="Значение"),
+    ]
+    header[0].font = Font(bold=True)
+    header[1].font = Font(bold=True)
+    sheet.append(header)
+    for label, value, bold in summary:
+        c1 = WriteOnlyCell(sheet, value=label)
+        c2 = WriteOnlyCell(sheet, value=value)
+        if bold:
+            c1.font = Font(bold=True)
+            c2.font = Font(bold=True)
+        sheet.append([c1, c2])
+    sheet.append([])
+    sheet.append([TOTALS_FOOTNOTE])
+
+
 def catch_all_company_note(rows: list[dict[str, Any]]) -> str:
     """Пометка компании, если догадка директора упёрлась в домен, который принимает всё."""
     for row in rows:
@@ -317,6 +430,8 @@ def write_xlsx(
     used_titles: set[str] = set()
     top_rows = top_lpr(rows)
     wb = Workbook(write_only=True)
+    if not top_only:
+        _write_totals_sheet(wb, used_titles, build_enrich_totals(companies, rows, rejected, top_rows))
     _write_sheet(wb, _pick_sheet_title("ЛПР (топ)", len(top_rows), used_titles), TOP_COLUMNS, top_rows)
     if not top_only:
         personal = [row for row in rows if row.get("klass") != "B"]
