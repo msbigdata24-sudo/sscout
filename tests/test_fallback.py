@@ -80,7 +80,7 @@ def test_empty_phones_in_sbis_show_mark_not_blank():
 
         jobs.verify_addresses, real = no_check, jobs.verify_addresses
         try:
-            return await jobs.process_record(record, options, smtp_ok=False, log=jobs.logger, stage=lambda _n: None)
+            return await jobs.process_record(record, options, log=jobs.logger, stage=lambda _n: None)
         finally:
             jobs.verify_addresses = real
 
@@ -121,7 +121,7 @@ def test_guessed_email_from_site_person_has_source_site_not_guessed(monkeypatch)
 
         jobs.verify_addresses, real = no_check, jobs.verify_addresses
         try:
-            return await jobs.process_record(record, options, smtp_ok=False, log=jobs.logger, stage=lambda _n: None)
+            return await jobs.process_record(record, options, log=jobs.logger, stage=lambda _n: None)
         finally:
             jobs.verify_addresses = real
 
@@ -149,7 +149,7 @@ def test_guess_skips_address_that_is_already_in_the_file():
 
         jobs.verify_addresses, real = no_check, jobs.verify_addresses
         try:
-            return await jobs.process_record(record, options, smtp_ok=False, log=jobs.logger, stage=lambda _n: None)
+            return await jobs.process_record(record, options, log=jobs.logger, stage=lambda _n: None)
         finally:
             jobs.verify_addresses = real
 

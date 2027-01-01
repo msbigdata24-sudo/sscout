@@ -39,6 +39,11 @@ HUNTER_URL = "https://api.hunter.io/v2/email-verifier"
 # Документация Reoon: https://www.reoon.com/articles/api-documentation-of-reoon-email-verifier/
 # Только power: режим quick помечает несуществующий ящик как годный, если домен в порядке.
 REOON_URL = "https://emailverifier.reoon.com/api/v1/verify"
+# Бесплатный запрос остатка кредитов: по нему до старта видно, принят ли ключ.
+REOON_BALANCE_URL = "https://emailverifier.reoon.com/api/v1/check-account-balance/"
+# Неверный ключ Reoon отвечает 401; 402 и 403 — тоже отказ на весь прогон.
+REOON_REJECT_CODES = frozenset({401, 402, 403})
+REOON_KEY_REJECTED = "Reoon: ключ не принят, проверки отключены на весь прогон"
 DOH_URL = "https://dns.google/resolve"
 # У Hunter предел 10 запросов в секунду и 300 в минуту.
 HUNTER_INTERVAL = 0.25
@@ -99,8 +104,50 @@ class ReoonBudget(HunterBudget):
         super().__init__(limit if VERIFY_VIA_API else 0, key if VERIFY_VIA_API else "")
         self.cached = 0
         self.credits = 0
-        self.directors_checked = 0
-        self.positions_checked = 0
+        # Кого поставили в очередь (0 директор, 1–2 должность, 3 прочие) и по кому есть ответ.
+        self.roles: dict[str, int] = {}
+        self.answered: set[str] = set()
+        # Пустой ключ — отказ сразу, без единого запроса.
+        self.rejected = not self.key
+        self.confirmed = False
+        # Пока ключ не подтверждён, запросы идут по одному: иначе десять компаний разом получат 401.
+        self.gate = asyncio.Lock()
+
+    def _checked(self, *roles: int) -> int:
+        return sum(1 for address in self.answered if self.roles.get(address) in roles)
+
+    @property
+    def directors_checked(self) -> int:
+        return self._checked(0)
+
+    @property
+    def positions_checked(self) -> int:
+        return self._checked(1, 2)
+
+    @property
+    def others_checked(self) -> int:
+        return self._checked(3)
+
+    def reject(self) -> None:
+        self.rejected = True
+        self.stopped = "ключ Reoon не принят"
+
+    async def check_key(self) -> None:
+        """Один бесплатный запрос до старта. Сеть молчит — не решаем, спросим по ходу."""
+        if self.rejected:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                resp = await client.get(REOON_BALANCE_URL, params={"key": self.key})
+            if resp.status_code in REOON_REJECT_CODES:
+                self.reject()
+            elif resp.status_code == 200:
+                if resp.json().get("status") == "error":
+                    self.reject()
+                else:
+                    self.confirmed = True
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Reoon: ключ проверить не удалось, {}", type(exc).__name__)
 
 
 def reoon_verdict(payload: dict) -> Verdict | None:
@@ -239,7 +286,9 @@ def _verify_domain_sync(domain: str, addresses: list[str], use_smtp: bool) -> di
     if state == "none":
         return {a: ("invalid", "у домена нет почтового сервера (MX)") for a in addresses}
     if state == "timeout":
-        return {a: ("unknown", "DNS не ответил") for a in addresses}
+        # unknown — это ответ проверки ящика; без неё пишем risky.
+        status = "unknown" if use_smtp else "risky"
+        return {a: (status, "DNS не ответил, домен не проверен") for a in addresses}
     if not use_smtp:
         return {a: ("mx_ok", NOTE_MX_ONLY) for a in addresses}
     if db.cache_get("catchall", domain, SMTP_CACHE_DAYS):
@@ -265,19 +314,33 @@ async def _reoon_one(client: httpx.AsyncClient, address: str, budget: ReoonBudge
         logger.warning("Reoon: {}", type(exc).__name__)
         return None
     if resp.status_code == 200:
+        budget.confirmed = True
         try:
             return reoon_verdict(resp.json())
         except ValueError:
             return None
-    if resp.status_code in (401, 403):
-        budget.stopped = "ключ Reoon не принят"
-    elif resp.status_code == 429:
+    if resp.status_code in REOON_REJECT_CODES:
+        budget.reject()
+        return None
+    if resp.status_code == 429:
         budget.stopped = "лимит Reoon исчерпан"
     else:
         logger.warning("Reoon ответил {}", resp.status_code)
         return None
     logger.warning("Reoon: {}", budget.stopped)
     return None
+
+
+async def _reoon_paid(client: httpx.AsyncClient, address: str, budget: ReoonBudget) -> Verdict | None:
+    async def ask() -> Verdict | None:
+        if not budget.take():
+            return None
+        return await _reoon_one(client, address, budget)
+
+    if budget.confirmed:
+        return await ask()
+    async with budget.gate:
+        return await ask()
 
 
 async def _hunter_one(client: httpx.AsyncClient, address: str, budget: HunterBudget) -> Verdict | None:
@@ -329,22 +392,31 @@ async def verify_addresses(
     result: dict[str, Verdict] = {}
     pending: dict[str, list[str]] = {}
     paid_set = hunter_for or set()
+    # Отключённый Reoon не читает и свой кэш.
+    if reoon and reoon.rejected:
+        reoon = None
     for address in dict.fromkeys(addresses):
-        if reoon and address in paid_set:
+        paid_reoon = bool(reoon) and address in paid_set
+        if paid_reoon:
             hit = db.reoon_get(address, 30)
             if hit:
                 result[address] = (hit["status"], hit["note"])
                 reoon.cached += 1
+                reoon.answered.add(address)
                 continue
-        cached = db.cache_get("email", f"{inn}|{address}", SMTP_CACHE_DAYS) or db.cache_get(
-            "email", address, SMTP_CACHE_DAYS
-        )
+        cached = None
+        # Проверка только домена: старые вердикты по ящику из кэша не берём.
+        if use_smtp or hunter or remote or paid_reoon:
+            cached = db.cache_get("email", f"{inn}|{address}", SMTP_CACHE_DAYS) or db.cache_get(
+                "email", address, SMTP_CACHE_DAYS
+            )
         if cached:
             result[address] = (cached["status"], cached["note"])
             # Старый общий кэш тоже ответ Reoon: второй прогон не должен снова платить.
-            if reoon and address in paid_set and cached["status"] in {"verified", "invalid", "risky", "unknown"}:
+            if paid_reoon and cached["status"] in {"verified", "invalid", "risky", "unknown"}:
                 db.reoon_put(address, cached["status"], cached.get("note") or "")
                 reoon.cached += 1
+                reoon.answered.add(address)
         else:
             pending.setdefault(address.split("@")[1], []).append(address)
 
@@ -383,13 +455,14 @@ async def verify_addresses(
                     result[address] = ("risky", NOTE_CATCH_ALL)
                     db.reoon_put(address, "risky", NOTE_CATCH_ALL)
                     continue
-                if not reoon.take():
-                    break
-                verdict = await _reoon_one(client, address, reoon)
+                verdict = await _reoon_paid(client, address, reoon)
                 if not verdict:
+                    if reoon.stopped:
+                        break
                     continue
                 if verdict[0] != "unknown":
                     reoon.credits += 1
+                reoon.answered.add(address)
                 db.reoon_put(address, verdict[0], verdict[1])
                 if verdict[1] == NOTE_CATCH_ALL:
                     caught.add(domain)

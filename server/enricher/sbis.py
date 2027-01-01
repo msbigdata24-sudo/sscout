@@ -67,13 +67,17 @@ def find_header_row(rows: list[list[str]]) -> int:
     return best
 
 
-_OWN_COLUMNS = {"email", "класс", "статус", "источник", "примечание"}
+_OWN_COLUMNS = {"email", "статус", "источник", "примечание"}
+_OWN_TOTALS = ["метрика", "значение"]
 OWN_FILE_ERROR = "Это готовый файл Скаута, а не выгрузка. Загрузите исходную выгрузку из СБИС."
 
 
 def is_own_result(rows: list[list[str]]) -> bool:
     """Готовый файл читается без директоров и сайтов: вместо выгрузки выходит обрезок."""
-    return bool(rows) and _OWN_COLUMNS <= {norm_header(cell or "") for cell in rows[0]}
+    if not rows:
+        return False
+    header = [norm_header(cell or "") for cell in rows[0]]
+    return _OWN_COLUMNS <= set(header) or header[:2] == _OWN_TOTALS
 
 
 @dataclass
@@ -90,6 +94,7 @@ class Record:
     staff: int | None = None
     ogrn: str = ""
     notes: list[str] = field(default_factory=list)
+    activity: str = ""
 
 
 def director_from_parts(last: str, first: str, patr: str) -> tuple[str, str]:
@@ -195,6 +200,7 @@ def records_from_rows(
                 revenue=parse_int(cell("revenue")),
                 staff=parse_int(cell("staff")),
                 ogrn=re.sub(r"\D", "", cell("ogrn")),
+                activity=cell("activity"),
                 notes=[f"УК: {manager}"] if manager else [],
             )
         )

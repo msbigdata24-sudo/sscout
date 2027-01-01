@@ -16,6 +16,7 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
+from server.enricher.industry import PRIORITY_ORDER, industry_fields
 from server.enricher.names import name_from_local
 from server.enricher.lpr_person import (
     _company_domains,
@@ -30,7 +31,7 @@ CONTACT_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("fio", "ФИО", 30), ("position", "Должность", 28),
     ("email", "Email", 36), ("klass", "Способ email", 14), ("status", "Статус", 10), ("phone", "Телефон", 20),
     ("source", "Источник", 10), ("fio_from_email", "ФИО извлечено из email", 22),
-    ("note", "Примечание", 52),
+    ("note", "Примечание", 52), ("industry_priority", "Приоритет отрасли", 18),
 )
 COMPANY_COLUMNS = (
     ("inn", "ИНН", 13), ("name", "Название", 42), ("site", "Сайт", 24), ("revenue_mln", "Выручка, млн", 14),
@@ -38,6 +39,7 @@ COMPANY_COLUMNS = (
     ("phone", "Основной телефон", 20), ("personal_count", "Личных корп. почт", 18),
     ("guessed_count", "Подобранных почт", 17), ("verified_count", "Верифицированных", 18),
     ("ready_count", "Готовых контактов", 18), ("domain_check", "Проверяемость домена", 20),
+    ("okved", "ОКВЭД", 44), ("industry", "Отрасль", 24), ("industry_priority", "Приоритет отрасли", 18),
     ("foundation_year", "Год основания", 14), ("jubilee_2027", "Юбилей в 2027, лет", 18),
     ("revenue_text", "Выручка", 16), ("note", "Примечание", 78),
 )
@@ -399,7 +401,41 @@ def build_enrich_totals(
         ("Среднее ЛПР на компанию", avg_lpr, False),
         ("Компаний без ЛПР в топе", no_lpr, False),
     ]
+    ready_a = 0
+    for priority in PRIORITY_ORDER:
+        firms = sum(1 for c in company_list if c.get("industry_priority") == priority)
+        people = ready_from_top_lpr([r for r in top_rows if r.get("industry_priority") == priority])[0]
+        if priority == "A":
+            ready_a = people
+        rows.append((f"Приоритет {priority}: {firms} компаний ({people} готовых контактов)", "", False))
+    rows.append(("Готовых к рассылке (только A)", ready_a, True))
     return rows
+
+
+def _priority_key(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row.get("inn") or ""), str(row.get("company") or row.get("name") or "")
+
+
+def with_priority(
+    companies: Rows, contacts: Rows
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Компании по приоритету и выручке; контактам — приоритет их компании, порядок не меняем."""
+    company_list = [
+        c if c.get("industry_priority") else
+        {**c, **industry_fields(c.get("name") or "", c.get("okved") or "", [c.get("site") or ""])}
+        for c in companies
+    ]
+    by_key = {
+        (key[0] or key[1]): c["industry_priority"] for c in company_list for key in [_priority_key(c)]
+    }
+    rows = [
+        {**row, "industry_priority": by_key.get(_priority_key(row)[0] or _priority_key(row)[1], "C")}
+        for row in contacts
+    ]
+    company_list.sort(
+        key=lambda c: (PRIORITY_ORDER.get(c["industry_priority"], 2), -float(c.get("revenue_mln") or 0))
+    )
+    return company_list, rows
 
 
 TOTALS_FOOTNOTE = (
@@ -416,7 +452,7 @@ def _write_totals_sheet(wb: Workbook, used_titles: set[str], summary: list[tuple
         title = f"Итого_{n}"[:31]
     used_titles.add(title)
     sheet = wb.create_sheet(title)
-    sheet.column_dimensions["A"].width = 42
+    sheet.column_dimensions["A"].width = 58
     sheet.column_dimensions["B"].width = 16
     sheet.freeze_panes = "A2"
     header = [
@@ -460,18 +496,26 @@ def write_xlsx(
     top_only: bool = False,
     lpr_dedup_by_person: bool = True,
 ) -> None:
-    rows = list(contacts)
-    company_list = list(companies)
+    company_list, rows = with_priority(companies, contacts)
+    rejected_list = list(rejected)
     used_titles: set[str] = set()
     top_rows = top_lpr(rows, dedup_by_person=lpr_dedup_by_person, companies=company_list)
+    # Сначала A, внутри приоритета — по баллу.
+    top_rows.sort(
+        key=lambda r: (
+            PRIORITY_ORDER.get(r.get("industry_priority"), 2),
+            -int(r.get("score") or 0),
+            str(r.get("company") or ""),
+            r.get("email") or "",
+        )
+    )
     wb = Workbook(write_only=True)
     if not top_only:
-        _write_totals_sheet(wb, used_titles, build_enrich_totals(companies, rows, rejected, top_rows))
+        _write_totals_sheet(wb, used_titles, build_enrich_totals(company_list, rows, rejected_list, top_rows))
     _write_sheet(wb, _pick_sheet_title("ЛПР (топ)", len(top_rows), used_titles), TOP_COLUMNS, top_rows)
     if not top_only:
         personal = [row for row in rows if row.get("klass") != "B"]
         general = [row for row in rows if row.get("klass") == "B"]
-        rejected_list = list(rejected)
         _write_sheet(
             wb, _pick_sheet_title("Контакты", len(personal), used_titles), CONTACT_COLUMNS, personal
         )

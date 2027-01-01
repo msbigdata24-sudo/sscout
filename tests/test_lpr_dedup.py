@@ -81,7 +81,7 @@ def test_kgts_top_dedup_to_seven_people(monkeypatch):
         jobs.verify_addresses = verify
         try:
             opts = jobs.Options(smtp=False, site_people=True, guess=True, min_revenue_mln=0, lpr_dedup_by_person=True)
-            return await jobs.process_record(rec, opts, smtp_ok=False, log=jobs.logger, stage=lambda _: None)
+            return await jobs.process_record(rec, opts, log=jobs.logger, stage=lambda _: None)
         finally:
             jobs.verify_addresses = o
 

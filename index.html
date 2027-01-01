@@ -1506,11 +1506,11 @@
           <div class="enrich-checks">
             <label><input type="checkbox" id="enrich-use-site" checked><span>Использовать сайт из файла</span></label>
             <label><input type="checkbox" id="enrich-guess" checked><span>Гессинг личных email<span class="hint">Имя.фамилия, буква.фамилия и шаблон компании, если он виден в выгрузке.</span></span></label>
-            <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint" id="enrich-smtp-hint">На Render порт 25 закрыт: без своего сервера проверки статус mx_ok (домен принимает почту).</span></span></label>
+            <label><input type="checkbox" id="enrich-smtp" checked><span>Проверять email (SMTP)<span class="hint" id="enrich-smtp-hint">Только домен (MX): mx_ok — домен принимает почту. Сами ящики проверяет Reoon по своей галочке.</span></span></label>
             <label><input type="checkbox" id="enrich-site-people" checked><span>Искать доп. ЛПР на сайте</span></label>
             <label><input type="checkbox" id="enrich-zenrows"><span>Не открылся сайт — пробовать через ZenRows<span class="hint" id="enrich-zenrows-hint">Платно: до 30 кредитов ZenRows на такую компанию.</span></span></label>
             <label><input type="checkbox" id="enrich-jubilee"><span>Фильтровать по юбилею 2027<span class="hint">Оставить только 10/15/20/25/30/35/40/50 лет. Колонки года и юбилея в файле всё равно заполняются.</span></span></label>
-            <label><input type="checkbox" id="enrich-reoon-sbis"><span>Reoon: доп. топ-3 личных mx_ok из СБИС<span class="hint">После директора и целевых должностей. Catch-all не трогаем.</span></span></label>
+            <label><input type="checkbox" id="enrich-reoon-sbis"><span>Reoon: доп. проверка ящиков<span class="hint">Директор, целевые должности и до 3 личных из СБИС. Выключено — Reoon не вызывается и его кэш не читается.</span></span></label>
             <label><input type="checkbox" id="enrich-lpr-dedup" checked><span>Дедуп ЛПР по человеку<span class="hint">В топе один ящик на человека; дубли остаются в «Контактах» с пометкой.</span></span></label>
             <label><input type="checkbox" id="enrich-top-only"><span>Только ЛПР (топ)<span class="hint">В Excel один лист «ЛПР (топ)» — до десяти лучших на компанию. На экране — тоже десять.</span></span></label>
           </div>

@@ -127,7 +127,7 @@ def test_pipeline_without_network(monkeypatch, tmp_path):
 
     stages: list[str] = []
     company, contacts, rejected = asyncio.run(
-        jobs.process_record(record, jobs.Options(site_people=False), smtp_ok=False, log=Log(), stage=stages.append)
+        jobs.process_record(record, jobs.Options(site_people=False), log=Log(), stage=stages.append)
     )
     assert stages == ["file", "mail", "site", "check"]
     assert company["general_email"] == "info@romashka.ru" and company["personal_count"] == 1

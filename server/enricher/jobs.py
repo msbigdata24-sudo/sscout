@@ -15,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-from server.config import ENRICH_CONCURRENCY, ENRICH_DIR
+from server.config import ENRICH_CONCURRENCY, ENRICH_DIR, VERIFY_VIA_API
 from server.db import db
 from server.enricher.domains import (
     brand,
@@ -48,10 +48,11 @@ from server.enricher.output import (
     ready_from_top_lpr,
     status_split,
     top_lpr,
+    with_priority,
     write_csv,
     write_xlsx,
 )
-from server.enricher.remote import RemoteVerifier
+from server.enricher.industry import industry_fields
 from server.enricher.person_local import branch_filial_count
 from server.enricher.sbis import (
     Record,
@@ -64,7 +65,7 @@ from server.enricher.sbis import (
     passes_jubilee_filter,
     phone_export,
 )
-from server.enricher.verify import HunterBudget, ReoonBudget, smtp_port_open, verify_addresses
+from server.enricher.verify import REOON_KEY_REJECTED, ReoonBudget, verify_addresses
 from server.enricher.website import SiteResult, find_people
 
 MAX_RESUMES = 3
@@ -189,10 +190,7 @@ def reoon_pick(
             continue
         picked.append(email)
         if reoon:
-            if prio == 0:
-                reoon.directors_checked += 1
-            else:
-                reoon.positions_checked += 1
+            reoon.roles[email] = prio
         if len(picked) >= cap:
             break
     if include_sbis and len(picked) < cap:
@@ -203,17 +201,22 @@ def reoon_pick(
             row
             for row in contacts.values()
             if row.get("klass") == "A"
-            and row.get("status") == "mx_ok"
+            # До проверки статус ещё пустой; Reoon потом сам возьмёт только mx_ok.
+            and row.get("status") in {"", "mx_ok", None}
             and not is_public_mail((row.get("email") or "").split("@")[-1])
             and not _contact_catch_all(row)
             and ((row.get("fio") or "").strip() or is_person_local((row.get("email") or "").split("@")[0]))
         ]
         sbis_rows.sort(key=lambda row: (-lpr_score(row), row.get("email") or ""))
+        extra = 0
         for row in sbis_rows:
             email = row.get("email") or ""
             if email and email not in picked:
                 picked.append(email)
-            if len(picked) >= cap:
+                extra += 1
+                if reoon:
+                    reoon.roles[email] = 3
+            if len(picked) >= cap or extra >= 3:
                 break
     return set(picked)
 
@@ -250,8 +253,7 @@ def _digits_phone(raw: str) -> str:
 
 
 async def process_record(
-    record: Record, options: Options, *, smtp_ok: bool, log, stage, hunter: HunterBudget | None = None,
-    reoon: ReoonBudget | None = None, remote: RemoteVerifier | None = None,
+    record: Record, options: Options, *, log, stage, reoon: ReoonBudget | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     stage("file")
     notes = list(record.notes)
@@ -424,22 +426,15 @@ async def process_record(
     ]
 
     to_check = [a for a, c in contacts.items() if c["klass"] in {"A", "guessed"}]
-    pre_catch_all = domain_checkability(list(contacts.values())) == "catch-all"
     if to_check:
+        # Reoon передаётся только при включённой своей галочке; SMTP-галочка — это лишь домен.
+        active = reoon if reoon and options.reoon_sbis and not reoon.rejected else None
         statuses = await verify_addresses(
             to_check,
             inn=record.inn or record.key,
-            use_smtp=options.smtp and smtp_ok,
-            hunter=hunter if options.smtp else None,
-            reoon=reoon if options.smtp else None,
-            remote=remote,
-            hunter_for=reoon_pick(
-                contacts,
-                options.reoon_n,
-                catch_all_company=pre_catch_all,
-                include_sbis=options.reoon_sbis,
-                reoon=reoon if options.smtp else None,
-            ),
+            use_smtp=False,
+            reoon=active,
+            hunter_for=reoon_pick(contacts, options.reoon_n, include_sbis=True, reoon=active) if active else None,
         )
         for address, (status, why) in statuses.items():
             if status == "blocked":
@@ -498,6 +493,7 @@ async def process_record(
         "verified_count": sum(1 for c in rows if c["status"] == "verified"),
         "ready_count": ready_people if options.lpr_dedup_by_person else ready_contacts(rows, catch_all=bool(catch_all)),
         "domain_check": domain_checkability(rows),
+        **industry_fields(title, record.activity, [sites[0] if sites else "", domain]),
         "note": "; ".join(notes),
         "site_state": "open" if found.pages_ok else (
             "closed" if "закрыт" in found.note else "dead" if found.note else "none"
@@ -530,7 +526,10 @@ def _write_files(job_id: str) -> str:
         db.iter_enrich_rows(job_id, "rejected"),
         lpr_dedup_by_person=getattr(opts, "lpr_dedup_by_person", True),
     )
-    write_csv(ENRICH_DIR / f"{job_id}.csv", db.iter_enrich_rows(job_id, "contacts"))
+    write_csv(
+        ENRICH_DIR / f"{job_id}.csv",
+        with_priority(db.iter_enrich_rows(job_id, "company"), db.iter_enrich_rows(job_id, "contacts"))[1],
+    )
     return str(path)
 
 
@@ -565,37 +564,18 @@ async def _work(job_id: str) -> None:
 
     db.update_enrich_job(job_id, status="running")
     save()
-    smtp_ok = False
-    hunter = None
+    # Почта: только домен (MX). Ящики проверяет Reoon, и только по своей галочке.
     reoon = None
-    remote = None
-    if options.smtp:
-        own = RemoteVerifier()
-        if own:
-            problem = await own.problem()
-            if problem:
-                logs.append(f"WARNING · Сервер проверки ящиков: {problem}")
-            else:
-                remote, smtp_ok = own, True
-                logs.append("INFO · Ящики проверяю через отдельный сервер")
-        if not remote:
-            smtp_ok = await asyncio.to_thread(smtp_port_open)
-            logs.append(
-                "INFO · Порт 25 открыт: проверяю сами ящики"
-                if smtp_ok
-                else "WARNING · Порт 25 на этом сервере закрыт: ящики не проверяю, только домены (статус mx_ok)"
-            )
-        hunter = HunterBudget()
-        if hunter.left:
-            logs.append(f"INFO · Hunter подключён: проверит до {hunter.left} подобранных адресов")
+    logs.append("INFO · Почта: проверяю домены (MX)")
+    if options.reoon_sbis:
+        if not VERIFY_VIA_API:
+            logs.append("WARNING · Reoon выключен настройкой VERIFY_VIA_API")
         else:
-            hunter = None
-        reoon = ReoonBudget()
-        if reoon.left and not (remote and smtp_ok):
-            logs.append(f"INFO · Reoon подключён: проверит до {reoon.left} подобранных адресов")
-        else:
-            reoon = None
-        stages["check_kind"] = 1 if smtp_ok else 0
+            reoon = ReoonBudget()
+            await reoon.check_key()
+            if not reoon.rejected:
+                logs.append(f"INFO · Reoon подключён: проверит до {reoon.left} адресов за запуск")
+    stages["check_kind"] = 0 if reoon and not reoon.rejected else 1
     save()
 
     started = time.monotonic()
@@ -613,11 +593,12 @@ async def _work(job_id: str) -> None:
             label = record.name or record.inn or record.key
             try:
                 company, contacts, rejected = await process_record(
-                    record, options, smtp_ok=smtp_ok, log=log, stage=stage, hunter=hunter, reoon=reoon, remote=remote
+                    record, options, log=log, stage=stage, reoon=reoon
                 )
             except Exception as exc:
                 log.exception("{} — пропущена из-за сбоя: {}", record.key, exc)
                 company, contacts, rejected = {"inn": record.inn, "name": label, "note": f"ошибка: {exc}"}, [], []
+                company.update(industry_fields(label, record.activity, []))
             db.add_enrich_row(job_id, index, company, contacts, rejected)
             done += 1
             state = company.get("site_state")
@@ -647,12 +628,16 @@ async def _work(job_id: str) -> None:
     stages["invalid_n"] = split["invalid"]
     stages["mx_n"] = split["mx_only"]
 
-    if remote and remote.stopped:
-        logs.append(f"WARNING · {remote.stopped}")
-    if reoon:
+    if reoon and reoon.rejected:
+        # Одна строка в конце: в начале она бы уехала из журнала за первые же 80 компаний.
+        stages["check_kind"] = 1
+        logs.append(f"WARNING · {REOON_KEY_REJECTED}")
+        log.warning(REOON_KEY_REJECTED)
+    elif reoon:
         line = (
             f"INFO · Reoon: запросов {reoon.used}, из кэша {reoon.cached}, кредитов потрачено ~{reoon.credits}; "
-            f"проверено директоров {reoon.directors_checked}, должностей {reoon.positions_checked}"
+            f"проверено директоров {reoon.directors_checked}, должностей {reoon.positions_checked}, "
+            f"прочих личных {reoon.others_checked}"
         )
         if reoon.stopped:
             line += f" ({reoon.stopped})"
@@ -661,8 +646,6 @@ async def _work(job_id: str) -> None:
     elapsed = max(1, int(time.monotonic() - started))
     per_thousand = int(elapsed * 1000 / max(1, total))
     logs.append(f"INFO · Время: {elapsed} сек на {total} компаний, ~{per_thousand} сек на 1000 (экстраполяция)")
-    if hunter and hunter.used:
-        logs.append(f"INFO · Проверено через Hunter: {hunter.used}" + (f" ({hunter.stopped})" if hunter.stopped else ""))
     logs.append("INFO · Собираю файл…")
     save()
     out_path = await asyncio.to_thread(_write_files, job_id)
