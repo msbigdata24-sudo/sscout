@@ -173,6 +173,10 @@ def local_style(local: str) -> str:
 
 def name_from_local(local: str) -> str:
     """ФИО из локальной части: daria.aksenova, irina_pl, a.frolova, yanushevskaya_av."""
+    from server.enricher.person_local import local_has_role_word
+
+    if local_has_role_word(local):
+        return ""
     cleaned = re.sub(r"\d+$", "", (local or "").lower())
     tokens = [t for t in re.split(r"[._\-+]+", cleaned) if t and t.isalpha()]
     if len(tokens) < 2:

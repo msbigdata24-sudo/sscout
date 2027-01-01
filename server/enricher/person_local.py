@@ -6,71 +6,76 @@ import re
 
 from server.enricher.names import FIRST_NAMES, local_style
 
-# Ролевые и служебные локали (дополнение к ROLE_WORDS в emails.py).
 _EXTRA_ROLE = frozenset(
     """personal reception admin support service delivery omts snm rdn kpp abo vrn ms11
     ved sves elsh avto opt market zakupki priemnaya helpdesk callcenter dep dispatch logistics
-    warehouse sklad filial branch office sales1 export import accounting lawyer quality""".split()
+    warehouse sklad filial branch office sales1 export import accounting lawyer quality tender
+    infotelecom""".split()
+)
+
+# Слова в локале — не извлекать ФИО (роль/должность).
+_FIO_BLOCK_WORDS = frozenset(
+    """manager managar director sales info admin support service delivery office tender zakupki
+    hr pr it opt market reception priemnaya buh accountant sekretar sekretariat helpdesk noc tech
+    technical engineer specialist expert consultant advisor coordinator head chief lead leader boss
+    owner founder ceo cto cfo coo cmo cro cpo cdo cio ciso cgo cno cvo cwo cxo okno window
+    smart offce offict ffice avtobaza""".split()
 )
 
 _TOPONYMS = frozenset(
     """balashov alekseevka bobrov kamenka lipetsk penza kursk volgograd orel elets livni ramon michurinsk
     domodedovo kuznetsk tambov pavlovsk rossosh ostrog buturlinovka donskoy dankov shatura sasovo kalach
-    orehovo orel orekhovo kirsanov terbuni bogoroditsk holmistaya stoskol kolomna usman kashira zadonsk
-    morshansk ertil belgorod gryazi petrovsk skolkovo moscow moskva spb sankt peterburg petersburg ufa kazan
-    krsk krasnoyarsk nsk novosibirsk ekb ekaterinburg tyumen tula voronezh samara perm chelyabinsk rostov
-    krasnodar saratov yaroslavl tver ivanovo bryansk smolensk kaluga tula ryazan vladimir kirov
-    nizhny novgorod nn cheboksary saransk penza engels saratov volzhsky dimitrovgrad almetyevsk naberezhnye
-    neftekamsk sterlitamak kopeysk magnitogorsk miass zlatoust novokuznetsk prokopevsk kemerovo barnaul
-    biysk rubtsovsk omsk kurgan surgut khanty nizhnevartovsk yakutsk vladivostok khabarovsk blagoveshchensk
-    petropavlovsk yuzhno sakhalinsk magadan chita ulan ude irkutsk angarsk bratsk ulan ulyanovsk
-    arkhangelsk murmansk vologda cherepovets petrozavodsk syktyvkar kaliningrad pskov veliky velikiy novgorod
-    astrakhan elista maykop nalchik vladikavkaz grozny makhachkala stavropol pyatigorsk armavir sochi
-    taganrog shahty novocherkassk bataysk azov kropotkin slavyansk krasnodarskiy gelendzhik tuapse anapa
-    dmitrov zelenograd podolsk lyubertsy mytishchi khimki balashiha korolev odintsovo khimki pushkino
-    serpukhov elektrostal kolomna orekhovo zuevo zheleznodorozhny ramenskoe domodedovo zhukovsky
-    sergiev posad vidnoye reutov dolgoprudny lobnya dubna istra narofominsk klin solnechnogorsk
-    vyborg gatchina vsevolozhsk murino kudrovo sertolovo tosno luga volkhov tikhvin kirishi
-    vladimir kovrov murom alexandrov gus khrustalny petushki vyazniki kirzhach yuriev polsky
-    ryazan kasimov skopin saratov engels balakovo balashov volsk petrovsk marks krasnyy kut
-    samara tolyatti syzran novokuybyshevsk chapaevsk otradnyy pokhvistnevo kinel clytyzhny
-    ufa sterlitamak salavat neftekamsk oktyabrsky tuymazy belebey melouz kumertau ishimbay
-    rostov taganrog shakhty volgodonsk novocherkassk bataysk azov krasnodar sochi armavir yeysk
-    krasnodar armavir labinsk tikhoretsk kropotkin slavyansk gelendzhik tuapse anapa eisk timashevsk
-    abakan chernogorsk minusinsk kyzyl norilsk achinsk kansk zheleznogorsk zelenogorsk leninsk
-    kuznetsk novokuznetsk prokopevsk mezhdurechensk kiselevsk leninsk bunino zhulebino marino
-    livny mtsensk belyov yefremov aleksin shchyokino novomoskovsk uzlovaya bogoroditsk efremov
-    alekseev balashov krasnoarmeysk rtishchevo petrovsk stepnoe kalach na donu kamenka
-    """.split()
+    orehovo orekhovo kirsanov terbuni bogoroditsk holmistaya stoskol kolomna usman kashira zadonsk
+    morshansk ertil belgorod gryazi petrovsk skolkovo moscow moskva spb ufa kazan krsk nsk ekb
+    samara saratov vologda arkhangelsk murmansk petrozavodsk syktyvkar kirov chelyabinsk kurgan tyumen
+    omsk novosibirsk tomsk krasnoyarsk irkutsk ulanude chita yakutsk magadan vladivostok khabarovsk
+    birobidzhan blagoveshchensk nizhniynovgorod """.split()
 )
 
 _DIGIT_STUB = re.compile(r"^\d{3,}([\-_]\d+)*$")
 _VOWEL_RE = re.compile(r"[aeiouy]")
 
 
-def is_toponym(token: str) -> bool:
-    t = re.sub(r"\d+$", "", (token or "").lower())
-    if not t:
-        return False
-    if t in _TOPONYMS:
-        return True
-    for place in _TOPONYMS:
-        if len(place) >= 5 and len(t) >= 5 and (t == place or t.startswith(place) or place.startswith(t)):
+def _token(role: str) -> str:
+    return re.sub(r"\d+$", "", (role or "").lower())
+
+
+def local_has_role_word(local: str) -> bool:
+    """Локал содержит служебное слово — ФИО из email не строим."""
+    cleaned = re.sub(r"\d+$", "", (local or "").lower())
+    for part in re.split(r"[._\-+]+", cleaned):
+        t = _token(part)
+        if not t:
+            continue
+        if t in _FIO_BLOCK_WORDS or t in _EXTRA_ROLE:
             return True
     return False
 
 
+def is_toponym(token: str) -> bool:
+    """Только явный список топонимов, без угадывания по префиксу."""
+    t = _token(token)
+    if not t:
+        return False
+    if t in _TOPONYMS:
+        return True
+    t2 = t.replace("-", "")
+    return t2 in _TOPONYMS
+
+
 def is_composite_person_local(local: str) -> bool:
-    """Составной локал: есть разделитель и шаблон имени (не одна фамилия)."""
     cleaned = re.sub(r"\d+$", "", (local or "").lower())
     if not re.search(r"[._\-+]", cleaned):
+        return False
+    if local_has_role_word(local):
         return False
     style = local_style(local)
     return style in {"first.last", "f.last", "last.f", "lastfm"}
 
 
 def is_person_local(local: str) -> bool:
-    """Локал похож на имя человека (для класса A и для имени из почты)."""
+    if local_has_role_word(local):
+        return False
     cleaned = re.sub(r"\d+$", "", (local or "").lower().strip())
     if not cleaned or "@" in cleaned:
         return False
@@ -79,10 +84,10 @@ def is_person_local(local: str) -> bool:
     tokens = [t for t in re.split(r"[._\-+]+", cleaned) if t]
     if not tokens or not all(re.match(r"^[a-z]+$", t) for t in tokens):
         return False
-    if any(t in _EXTRA_ROLE for t in tokens):
+    if any(_token(t) in _EXTRA_ROLE or _token(t) in _FIO_BLOCK_WORDS for t in tokens):
         return False
     if len(tokens) == 1:
-        t = tokens[0]
+        t = _token(tokens[0])
         if len(t) <= 3 or not _VOWEL_RE.search(t):
             return False
         if t in _EXTRA_ROLE or is_toponym(t):
@@ -93,16 +98,11 @@ def is_person_local(local: str) -> bool:
 
         return bool(_SURNAME_RE.match(t) or _SURNAME_INITIALS_RE.match(t))
     if is_composite_person_local(cleaned):
-        if any(t in _EXTRA_ROLE for t in tokens):
-            return False
-        if len(tokens) == 2 and len(tokens[0]) <= 2 and tokens[1] in _EXTRA_ROLE:
-            return False
         return True
     return False
 
 
 def detect_branch_locals(emails: list) -> tuple[set[str], str]:
-    """Адреса-сетка филиалов на одном домене. Возвращает множество address и текст для компании."""
     from collections import defaultdict
 
     from server.enricher.domains import registrable
@@ -115,9 +115,8 @@ def detect_branch_locals(emails: list) -> tuple[set[str], str]:
         by_domain[dom].append(email)
 
     branch_addrs: set[str] = set()
-    notes: list[str] = []
     for _dom, group in by_domain.items():
-        singles: set[str] = set()
+        toponyms: set[str] = set()
         for em in group:
             loc = em.local if hasattr(em, "local") else em.address.split("@")[0]
             if is_composite_person_local(loc):
@@ -125,28 +124,20 @@ def detect_branch_locals(emails: list) -> tuple[set[str], str]:
             parts = re.split(r"[._-]+", loc)
             if len(parts) != 1:
                 continue
-            token = parts[0]
-            if len(token) < 4:
-                continue
-            if is_toponym(token):
-                singles.add(token)
-            elif not is_person_local(loc):
-                singles.add(token)
-        if len(singles) >= 6:
-            n = 0
-            for em in group:
-                loc = em.local if hasattr(em, "local") else em.address.split("@")[0]
-                token = re.split(r"[._-]+", loc)[0]
-                if token in singles and not is_composite_person_local(loc):
-                    branch_addrs.add(em.address)
-                    n += 1
-            if n:
-                notes.append(f"сеть филиалов: {n} адресов-топонимов, личных контактов в выгрузке нет")
-    return branch_addrs, "; ".join(notes)
+            token = _token(parts[0])
+            if len(token) >= 4 and is_toponym(token):
+                toponyms.add(token)
+        if len(toponyms) < 6:
+            continue
+        for em in group:
+            loc = em.local if hasattr(em, "local") else em.address.split("@")[0]
+            token = _token(re.split(r"[._-]+", loc)[0])
+            if token in toponyms and not is_composite_person_local(loc):
+                branch_addrs.add(em.address)
+                em.klass = "B"
+                em.note = "филиал/склад (сеть топонимов)"
+    return branch_addrs, ""
 
 
-def branch_company_note(emails: list) -> str:
-    n = sum(1 for e in emails if "филиал/склад" in str(getattr(e, "note", "") or ""))
-    if n >= 6:
-        return f"сеть филиалов: {n} адресов-топонимов, личных контактов в выгрузке нет"
-    return ""
+def branch_filial_count(emails: list) -> int:
+    return sum(1 for e in emails if "филиал/склад" in str(getattr(e, "note", "") or ""))

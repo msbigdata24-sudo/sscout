@@ -22,7 +22,8 @@ from server.enricher.person_local import is_composite_person_local, is_person_lo
 CONTACT_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("fio", "ФИО", 30), ("position", "Должность", 28),
     ("email", "Email", 36), ("klass", "Класс", 9), ("status", "Статус", 10), ("phone", "Телефон", 20),
-    ("source", "Источник", 10), ("note", "Примечание", 52),
+    ("source", "Источник", 10), ("fio_from_email", "ФИО извлечено из email", 22),
+    ("note", "Примечание", 52),
 )
 COMPANY_COLUMNS = (
     ("inn", "ИНН", 13), ("name", "Название", 42), ("site", "Сайт", 24), ("revenue_mln", "Выручка, млн", 14),
@@ -115,7 +116,7 @@ CATCH_ALL_COMPANY = "домен catch-all: личные адреса не про
 
 
 def enrich_row_identity(row: dict[str, Any]) -> None:
-    """ФИО из составного локала; источник имени — email."""
+    """Дозаполнить ФИО из составного локала (источник строки не меняем)."""
     if (row.get("fio") or "").strip():
         return
     local = (row.get("email") or "").split("@")[0]
@@ -125,8 +126,7 @@ def enrich_row_identity(row: dict[str, Any]) -> None:
     if not inferred:
         return
     row["fio"] = inferred
-    if row.get("source") == "sbis" and row.get("klass") == "A":
-        row["source"] = "email"
+    row["fio_from_email"] = "да"
 
 
 def lpr_score(row: dict[str, Any]) -> int:
@@ -134,7 +134,14 @@ def lpr_score(row: dict[str, Any]) -> int:
     source = row.get("source") or ""
     status = row.get("status") or ""
     mail = 0 if status == "mx_ok" and row.get("klass") == "guessed" else _MAIL_SCORE.get(status, 0)
-    who = {"site": 25, "hh": 25, "sbis": 20, "email": 18, "egrul": 18}.get(source, 0)
+    if source == "sbis":
+        who = 18 if row.get("fio_from_email") == "да" else 20
+    elif source == "site":
+        who = 25
+    elif source == "guessed":
+        who = 5
+    else:
+        who = {"hh": 25, "egrul": 18}.get(source, 0)
     position = row.get("position") or ""
     if _SALES_RE.search(position):
         job = 15

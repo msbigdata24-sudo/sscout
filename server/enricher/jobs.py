@@ -39,7 +39,7 @@ from server.enricher.output import (
     write_xlsx,
 )
 from server.enricher.remote import RemoteVerifier
-from server.enricher.person_local import branch_company_note
+from server.enricher.person_local import branch_filial_count
 from server.enricher.output import count_personal_corporate, enrich_row_identity
 from server.enricher.sbis import (
     Record,
@@ -211,10 +211,6 @@ async def process_record(
         company_sites(record.sites_raw, name=name, emails_raw=record.emails_raw) if options.use_file_site else []
     )
     emails = classify_emails(record.emails_raw, site_domains=sites, company_name=name)
-    branch_note = branch_company_note(emails)
-    if branch_note:
-        notes.append(branch_note)
-
     # Карточка из открытых реестров — только когда файл не дал сайта или директора.
     no_domain = not sites and not mail_domain(emails)
     no_director = not director and not record.manager_company
@@ -267,19 +263,30 @@ async def process_record(
     title = name or record.inn or record.key
     contacts: dict[str, dict[str, Any]] = {}
 
-    def add(address: str, *, klass: str, source: str, fio: str = "", position: str = "", phone: str = "", note: str = ""):
+    def add(
+        address: str,
+        *,
+        klass: str,
+        source: str,
+        fio: str = "",
+        position: str = "",
+        phone: str = "",
+        note: str = "",
+        fio_from_email: str = "нет",
+    ):
         ph = phone or company_phone
         contacts[address] = {
             "inn": record.inn, "company": title, "fio": fio, "position": position, "email": address,
-            "klass": klass, "status": "", "phone": ph, "source": source, "note": note,
+            "klass": klass, "status": "", "phone": ph, "source": source, "fio_from_email": fio_from_email,
+            "note": note,
         }
 
     for email in emails:
         if email.klass == "A":
             fio = name_from_local(email.local)
-            src = "email" if fio else "sbis"
+            ffe = "да" if fio else "нет"
             note = email.note or "email из выгрузки СБИС"
-            add(email.address, klass="A", source=src, fio=fio, note=note)
+            add(email.address, klass="A", source="sbis", fio=fio, note=note, fio_from_email=ffe)
         elif email.klass == "B":
             add(email.address, klass="B", source="sbis", note=email.note)
 
@@ -305,7 +312,11 @@ async def process_record(
         public = [e for e in emails if e.klass == "C" and local_matches_person(e.local, director)]
         for address in mine:
             contacts[address].update(
-                fio=director, position="Руководитель", source="sbis", note="email найден в выгрузке"
+                fio=director,
+                position="Руководитель",
+                source="sbis",
+                fio_from_email="нет",
+                note="email найден в выгрузке",
             )
         if mine:
             notes.append("директор: почта найдена в выгрузке")
@@ -336,7 +347,7 @@ async def process_record(
                 address = f"{local}@{guess_domain}"
                 if address in contacts or address in in_file:
                     continue
-                add(address, klass="guessed", source=name_src, fio=fio, position=position, note=note)
+                add(address, klass="guessed", source="guessed", fio=fio, position=position, note=note)
                 guesses.setdefault(fio, []).append(address)
 
     rejected = [
@@ -377,6 +388,11 @@ async def process_record(
     rows = list(contacts.values())
     for row in rows:
         enrich_row_identity(row)
+    branch_n = branch_filial_count(emails)
+    if branch_n >= 6:
+        fio_n = sum(1 for c in rows if (c.get("fio") or "").strip())
+        head = f"сеть филиалов: {branch_n} адресов-топонимов"
+        notes.append(f"{head}; личных контактов с ФИО: {fio_n}" if fio_n else f"{head}; личных контактов в выгрузке нет")
     catch_all = catch_all_company_note(rows)
     if catch_all and catch_all not in notes:
         notes.append(catch_all)
