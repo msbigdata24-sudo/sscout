@@ -21,7 +21,7 @@ from server.enricher.person_local import is_composite_person_local, is_person_lo
 
 CONTACT_COLUMNS = (
     ("inn", "ИНН", 13), ("company", "Компания", 38), ("fio", "ФИО", 30), ("position", "Должность", 28),
-    ("email", "Email", 36), ("klass", "Класс", 9), ("status", "Статус", 10), ("phone", "Телефон", 20),
+    ("email", "Email", 36), ("klass", "Способ email", 14), ("status", "Статус", 10), ("phone", "Телефон", 20),
     ("source", "Источник", 10), ("fio_from_email", "ФИО извлечено из email", 22),
     ("note", "Примечание", 52),
 )
@@ -72,8 +72,17 @@ def _pick_sheet_title(base: str, count: int, used: set[str]) -> str:
         n += 1
 
 
+_KLASS_EXPORT = {"A": "выгрузка", "guessed": "подбор", "B": "общий"}
+
+
 def _value(row: dict[str, Any], key: str) -> Any:
-    value = row.get(key)
+    if key == "klass":
+        value = _KLASS_EXPORT.get(row.get("klass") or "", row.get("klass"))
+    else:
+        value = row.get(key)
+    if key == "source":
+        normalize_name_source(row)
+        value = row.get("source")
     if value is None:
         return ""
     # Текст из чужого файла или сайта не должен исполняться как формула.
@@ -115,6 +124,30 @@ _MAIL_SCORE = {"verified": 40, "mx_ok": 25, "unknown": 10, "risky": 5, "invalid"
 CATCH_ALL_COMPANY = "домен catch-all: личные адреса не проверяются, писать по выгрузке СБИС"
 
 
+def normalize_name_source(row: dict[str, Any]) -> None:
+    """Источник = откуда ФИО/должность; не путать с klass guessed (способ получения email)."""
+    note = (row.get("note") or "").lower()
+    src = (row.get("source") or "").strip()
+    if "имя с сайта" in note or "email с сайта" in note:
+        row["source"] = "site"
+        return
+    if (
+        "имя из сбис" in note
+        or "email из выгрузки" in note
+        or "найден в выгрузке" in note
+        or "email найден в выгрузке" in note
+    ):
+        row["source"] = "sbis"
+        return
+    if src == "guessed":
+        if "сайт" in note:
+            row["source"] = "site"
+        elif "сбис" in note or "выгрузк" in note:
+            row["source"] = "sbis"
+        else:
+            row["source"] = "sbis"
+
+
 def enrich_row_identity(row: dict[str, Any]) -> None:
     """Дозаполнить ФИО из составного локала (источник строки не меняем)."""
     if (row.get("fio") or "").strip():
@@ -131,6 +164,7 @@ def enrich_row_identity(row: dict[str, Any]) -> None:
 
 def lpr_score(row: dict[str, Any]) -> int:
     """Две части, сумма не выше 100: ящик и ценность человека."""
+    normalize_name_source(row)
     source = row.get("source") or ""
     status = row.get("status") or ""
     mail = 0 if status == "mx_ok" and row.get("klass") == "guessed" else _MAIL_SCORE.get(status, 0)
@@ -185,6 +219,7 @@ def _rank_lpr(contacts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ranked = []
     for row in contacts:
         enrich_row_identity(row)
+        normalize_name_source(row)
         if is_lpr_row(row):
             ranked.append({**row, "score": lpr_score(row)})
     ranked.sort(

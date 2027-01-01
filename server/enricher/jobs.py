@@ -47,7 +47,7 @@ from server.enricher.output import (
 )
 from server.enricher.remote import RemoteVerifier
 from server.enricher.person_local import branch_filial_count
-from server.enricher.output import count_personal_corporate, enrich_row_identity
+from server.enricher.output import count_personal_corporate, enrich_row_identity, normalize_name_source
 from server.enricher.sbis import (
     Record,
     company_phone_text,
@@ -412,6 +412,7 @@ async def process_record(
     rows = list(contacts.values())
     for row in rows:
         enrich_row_identity(row)
+        normalize_name_source(row)
     branch_n = branch_filial_count(emails)
     if branch_n >= 6:
         fio_n = sum(1 for c in rows if (c.get("fio") or "").strip())

@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.enricher.emails import Email, classify_emails  # noqa: E402
 from server.enricher.names import name_from_local  # noqa: E402
-from server.enricher.output import lpr_score  # noqa: E402
+from server.enricher.output import lpr_score, normalize_name_source  # noqa: E402
 from server.enricher.person_local import detect_branch_locals, is_toponym, local_has_role_word  # noqa: E402
 
 
@@ -47,6 +47,16 @@ def test_branch_network_marks_only_toponyms():
     assert "филиал/склад" not in (by_addr["baeva@smarts.ru"].note or "")
     assert "филиал/склад" not in (by_addr["tender@smarts.ru"].note or "")
     assert "филиал/склад" in (by_addr["lipetsk@co.ru"].note or "")
+
+
+def test_normalize_name_source_fixes_guessed_label_from_site_note():
+    row = {
+        "source": "guessed",
+        "klass": "guessed",
+        "note": "email по шаблону (имя с сайта)",
+    }
+    normalize_name_source(row)
+    assert row["source"] == "site"
 
 
 def test_guessed_row_keeps_name_source_not_literal_guessed():
